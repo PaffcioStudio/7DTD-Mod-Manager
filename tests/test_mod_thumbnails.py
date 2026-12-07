@@ -50,7 +50,7 @@ def test_mod_mapping_keeps_import_source_independent_from_web_match():
     entries = [LibraryModEntry('web', 'a', 'Online', 'a', source='web:no-cheat-commands'),
                LibraryModEntry('manual', 'b', 'Manual', 'b', source='import', web_slug='found-online')]
     manager = SimpleNamespace(_loader=SimpleNamespace(load_state=lambda: {}),
-                              _library_entries=entries, _activation=ActivationState(), _modified_files={})
+                              _library_entries=entries, _activation=ActivationState(), _modified_files={}, _patches={})
     mods = ModManager._build_mods_from_library(manager)
     assert [m.source for m in mods] == ['web:no-cheat-commands', 'import']
     model = ModListModel()

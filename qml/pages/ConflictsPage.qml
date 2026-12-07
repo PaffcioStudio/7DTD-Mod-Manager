@@ -30,10 +30,18 @@ PageShell {
         }
 
         // ---- conflict list ------------------------------------------------ #
-        ColumnLayout {
+        AppScrollView {
+            id: conflictScroll
+            objectName: "conflictScroll"
             Layout.fillWidth: true
-            spacing: Dimensions.spacingLg
+            Layout.fillHeight: true
             visible: Conflicts.count > 0
+            contentHeight: conflictColumn.implicitHeight
+
+        ColumnLayout {
+            id: conflictColumn
+            width: conflictScroll.contentWidth
+            spacing: Dimensions.spacingLg
 
             Repeater {
                 model: Conflicts.model
@@ -69,6 +77,7 @@ PageShell {
                 }
             }
         }
+        }
 
         // ---- empty ---------------------------------------------------------- #
         Item {
@@ -85,7 +94,5 @@ PageShell {
                 subtitle: I18n.t("conflicts.empty.subtitle")
             }
         }
-
-        Item { Layout.fillHeight: true; Layout.minimumHeight: 8 }
     }
 }

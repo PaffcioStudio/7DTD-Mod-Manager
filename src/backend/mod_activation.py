@@ -102,6 +102,12 @@ def _write_managed_marker(mods_dir: Path, entry_names: set[str]) -> None:
     marker.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def unmanage_entries(mods_dir: Path, names: set[str]) -> None:
+    """Wypisuje wpisy ze znacznika: następne budowanie potraktuje je jak dodane ręcznie i zostawi."""
+    if names:
+        _write_managed_marker(mods_dir, _read_managed_marker(mods_dir) - names)
+
+
 def _create_entry(entry: ActivationEntry, target_dir: Path) -> tuple[Path, bool]:
     """Tworzy jeden wpis (entry.entry_name) w target_dir, wskazujący na
     entry.source_path. Najpierw próbuje symlinka; jeśli się nie uda

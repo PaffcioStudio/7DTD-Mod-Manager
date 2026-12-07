@@ -295,6 +295,7 @@ def main(argv: list[str] | None = None) -> int:
     # DepotDownloader jest właścicielem procesu pobierania wersji gry, ale
     # jego stan jest pokazywany w jednej wspólnej kolejce "Pobieranie".
     game_versions.gameDownloadStarted.connect(downloads.startGameVersionDownload)
+    game_versions.gameDownloadDelta.connect(downloads.setGameVersionDelta)
     game_versions.gameDownloadProgress.connect(downloads.updateGameVersionDownload)
     game_versions.gameDownloadFinished.connect(downloads.finishGameVersionDownload)
 

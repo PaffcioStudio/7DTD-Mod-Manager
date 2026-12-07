@@ -43,6 +43,7 @@ from backend.fileops import tree_size
 from backend.fileops import OperationCancelled
 from services import filesystem_service as fs
 from services.i18n_message import message as i18n_message
+from services.depot_manifest import update_download_bytes
 from services import install_log
 from backend.legacy_game_catalog import RELEASE_BY_BRANCH, release_options
 
@@ -756,6 +757,7 @@ class GameVersionsManager(QObject):
     # Using Signal(str, int) lets PySide6 coerce the byte count to a
     # C++ int and can raise OverflowError before the receiving slot runs.
     gameDownloadStarted = Signal(str, object)  # branch, total bytes
+    gameDownloadDelta = Signal(str, object)    # aktualizacja: branch, bajty do pobrania (-1 = jeszcze liczę)
     gameDownloadProgress = Signal(str, float, str)  # branch, percent, status
     gameDownloadFinished = Signal(str, str, str)   # branch, state, message
     # Wewnętrzny most wątek roboczy -> wątek GUI (patrz _emit).
@@ -789,6 +791,7 @@ class GameVersionsManager(QObject):
         self._download_file_lock_error = False
         self._download_file_lock_path = ""
         self._download_branch = ""
+        self._delta_probe: tuple[Path, Path] | None = None  # stary manifest i folder roboczy aktualizacji
         self._reinstall_branch = ""
         self._last_game_progress = -1.0
         self._last_logged_game_progress = -1.0
@@ -1024,6 +1027,18 @@ class GameVersionsManager(QObject):
             self._last_game_progress = self._progress
             self.gameDownloadProgress.emit(
                 self._download_branch, self._progress, self._status)
+
+    def _probe_delta(self) -> None:
+        """Gdy jest już nowy manifest, mówi UI, ile aktualizacja faktycznie pobierze (raz)."""
+        probe = getattr(self, "_delta_probe", None)
+        if probe is None:
+            return
+        size = update_download_bytes(*probe)
+        if size is None:
+            return
+        self._delta_probe = None
+        install_log.info("DEPOT: %s update needs %d bytes", self._download_branch, size)
+        self._emit(self.gameDownloadDelta, self._download_branch, size)
 
     def _set_busy(self, value: bool) -> None:
         self._busy = value
@@ -1394,6 +1409,7 @@ class GameVersionsManager(QObject):
             self._manifest_error_count = 0
             if self._download_branch:
                 install_log.info("DEPOT: %s manifest received", self._download_branch)
+                self._probe_delta()
 
         manifest_error = (
             "encountered error downloading manifest for depot" in lower
@@ -1416,6 +1432,7 @@ class GameVersionsManager(QObject):
 
         match = PROGRESS_RE.search(raw)
         if match:
+            self._probe_delta()  # manifest bywa zapisany chwilę po komunikacie o nim
             self._set_progress(min(100.0, float(match.group(1))))
             tail = raw[match.end():].strip(" ->")
             self._set_status(self._i18n_status("gameVersions.status.downloadingFile", {"file": Path(tail).name})
@@ -1956,6 +1973,11 @@ class GameVersionsManager(QObject):
         self._emit(self.changed)
         # przy różnicach rozmiar całej gry wprowadzałby w błąd
         self._emit(self.gameDownloadStarted, branch, 0 if delta else total_bytes)
+        self._delta_probe = None
+        if delta:
+            old = installed_target / ".DepotDownloader" / f"{DEPOT_ID}_{installed_manifest(installed_target)}.manifest"
+            self._delta_probe = (old, target)
+            self._emit(self.gameDownloadDelta, branch, -1)
 
         def worker():
             outcome = "failed"

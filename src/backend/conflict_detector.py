@@ -1,7 +1,8 @@
 """Conflict detection between enabled mods.
 
-Two ENABLED mods conflict when they modify the same game file (e.g. both
-rewrite ``loot.xml``).  The detector recomputes the pair list whenever the
+Two ENABLED mods conflict when their XPath patches of the same game file
+overwrite or remove the same thing (see ``services.xml_patches``).  Merely
+shipping a file with the same name is not a conflict.  The detector recomputes the pair list whenever the
 mod list changes and exposes it to QML as ``Conflicts``.
 """
 
@@ -20,6 +21,7 @@ from PySide6.QtCore import (
 )
 
 from models.mod import Mod
+from services.xml_patches import patches_clash
 
 MAX_PAIRS = 24
 
@@ -123,6 +125,9 @@ class ConflictDetector(QObject):
             for i in range(len(file_mods)):
                 for j in range(i + 1, len(file_mods)):
                     a, b = file_mods[i], file_mods[j]
+                    if (a.patches is not None and b.patches is not None
+                            and not patches_clash(a.patches.get(file_name, []), b.patches.get(file_name, []))):
+                        continue  # ten sam plik, ale różne rzeczy: działają razem
                     key = (a.id, b.id)
                     partners.setdefault(a.id, set()).add(b.name)
                     partners.setdefault(b.id, set()).add(a.name)

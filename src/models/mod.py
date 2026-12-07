@@ -31,6 +31,7 @@ class Mod:
     tags: list[str] = field(default_factory=list)
     dependencies: list[str] = field(default_factory=list)   # mod ids
     modified_files: list[str] = field(default_factory=list)
+    patches: dict | None = None      # plik -> łatki XPath; None = nieprzeanalizowane (liczy się sama nazwa pliku)
     installed_at: datetime = field(default_factory=_now)
     updated_at: datetime = field(default_factory=_now)
     custom: bool = False             # added manually by the user

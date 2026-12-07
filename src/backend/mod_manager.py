@@ -45,6 +45,7 @@ from backend.mod_scanner import ModScanner
 from backend.modinfo import find_modinfo, parse_dependencies
 from models.mod import Mod
 from services import filesystem_service as fs
+from services.xml_patches import read_patches
 from services.i18n_message import message as i18n_message
 from services.settings_service import SettingsService
 
@@ -473,7 +474,7 @@ class ModManager(QObject):
     # library layer (migration stage 3); emitted from worker threads
     libraryRemoved = Signal(str, str)      # library_id, error ("" = ok)
     libraryImported = Signal(int, int, int)  # imported, already_present, errors
-    libraryScanReady = Signal(dict, dict)  # id -> size_bytes, id -> [modified xml files]
+    libraryScanReady = Signal(dict, dict, object)  # id -> size_bytes, id -> [xml files], id -> {file: patches}
     folderImportFinished = Signal(int, int, int, int)  # found, imported, already, errors
     # update checking (stage 11); worker -> GUI apply
     updateCheckReady = Signal(list, int)   # [(mod_id, UpdateInfo)], failed_count
@@ -526,6 +527,8 @@ class ModManager(QObject):
         self._previous_versions = library_previous.versions()
         self._activation = library_model.load_activation_state()
         self._modified_files: dict[str, list[str]] = {}
+        self._patches: dict[str, dict] = {}
+        self._first_scan = True
         self.libraryRemoved.connect(self._on_library_removed)
         self.libraryImported.connect(self._on_library_imported)
         self.folderImportFinished.connect(self._on_folder_import_finished)
@@ -1079,6 +1082,7 @@ class ModManager(QObject):
                     tags=[],
                     dependencies=[],
                     modified_files=self._modified_files.get(entry.library_id, []),
+                    patches=self._patches.get(entry.library_id),
                     installed_at=added,
                     updated_at=added,
                     game_version=entry.game_version,
@@ -1100,6 +1104,7 @@ class ModManager(QObject):
         def worker() -> None:
             sizes: dict[str, int] = {}
             modified: dict[str, list[str]] = {}
+            patches: dict[str, dict] = {}
             for entry in entries:
                 try:
                     files = [p for p in entry.path.rglob("*") if p.is_file()]
@@ -1124,27 +1129,32 @@ class ModManager(QObject):
                                 file_path,
                             )
                     modified[entry.library_id] = sorted(relative_xml)
+                    patches[entry.library_id] = {name: read_patches(entry.path / name) for name in relative_xml}
                 except OSError:
                     sizes[entry.library_id] = 0
                     modified[entry.library_id] = []
-            self.libraryScanReady.emit(sizes, modified)
+            self.libraryScanReady.emit(sizes, modified, patches)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_library_scan_ready(self, sizes: dict, modified: dict) -> None:
+    def _on_library_scan_ready(self, sizes: dict, modified: dict, patches: dict) -> None:
         self._modified_files = modified
+        self._patches = patches
         for mod in self._model.mods:
             changed = False
             if mod.id in sizes and mod.size_bytes != sizes[mod.id]:
                 mod.size_bytes = sizes[mod.id]
                 changed = True
+            mod.patches = patches.get(mod.id)
             new_files = modified.get(mod.id, [])
             if mod.modified_files != new_files:
                 mod.modified_files = new_files
                 changed = True
             if changed:
                 self._model.touch(mod.id)
-        self._refresh_conflicts()
+        # pierwsze skanowanie po starcie tylko odtwarza stan: stare konflikty nie są nowością do ogłaszania
+        self._refresh_conflicts(initial=self._first_scan)
+        self._first_scan = False
 
     def _on_library_removed(self, mod_id: str, error: str) -> None:
         self._reload_library()

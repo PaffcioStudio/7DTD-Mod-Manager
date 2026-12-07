@@ -58,6 +58,8 @@ from backend.mod_activation import (
     ActivationEntry,
     BuildResult,
     build_mods_folder,
+    managed_entry_names,
+    unmanage_entries,
 )
 from backend.fileops import remove_tree_with_progress
 from backend.wine_paths import to_wine_path
@@ -550,6 +552,36 @@ def build_mods_for_instance(
         if entry.library_id in enabled
     ]
     return build_mods_folder(entries, mods_dir)
+
+
+def sync_mods_before_launch(
+    instance: Instance,
+    library_entries: list[LibraryModEntry],
+    activation_state: ActivationState,
+) -> bool:
+    """Doprowadza folder Mods/ instancji do tego, co pokazuje launcher. Zwraca True, gdy przebudował.
+
+    Bez tego nowa instancja startowała bez modów, a po odinstalowaniu zostawały zerwane dowiązania.
+    Przebudowa tylko przy różnicy, bo kopiuje ręcznie dodane foldery. Prawdziwy folder (kopia, np.
+    z przywróconej kopii zapasowej) moda, którego nie ma już w Bibliotece, zostaje na miejscu."""
+    if instance.is_default:
+        return False
+    mods_dir = instance.mods_dir
+    assert mods_dir is not None
+    enabled = activation_state.enabled_for_instance(instance.instance_id)
+    wanted = {entry.folder_name for entry in library_entries if entry.library_id in enabled}
+    known = {entry.folder_name for entry in library_entries}
+    managed = managed_entry_names(mods_dir)
+    orphans = {name for name in managed - known
+               if (mods_dir / name).is_dir() and not (mods_dir / name).is_symlink()}
+    missing = any(not (mods_dir / name).exists() for name in wanted)
+    stale = any((mods_dir / name).exists() or (mods_dir / name).is_symlink()
+                for name in managed - wanted - orphans)
+    if not missing and not stale:
+        return False
+    unmanage_entries(mods_dir, orphans)
+    build_mods_for_instance(instance, library_entries, activation_state)
+    return True
 
 
 # --- Wykrywanie działającej instancji ---

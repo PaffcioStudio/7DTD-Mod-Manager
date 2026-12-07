@@ -166,6 +166,7 @@ class DownloadItem:
         self.ignore_missing_game = False
         self.install_game = install_game
         self.reinstall_game = False  # osobny staging dla reinstalacji Steam
+        self.delta_bytes: int | None = None  # aktualizacja gry: ile pobierze (-1 = jeszcze liczę)
         self.game_version = game_version    # wersja gry modu wg katalogu (slug, "" = nieznana)
         self.temp_dir: Path | None = None
         self.restored_paused = False        # odtworzone z downloads.json jako pauza (brak żywego workera)
@@ -788,7 +789,11 @@ class DownloadManager(QObject):
         if item is None:
             return {}
         amount = ""
-        if item.total_bytes > 0:
+        delta = getattr(item, "delta_bytes", None)
+        if delta is not None:
+            amount = (i18n_message("gameVersions.delta.size", {"size": human_size(delta)})
+                      if delta >= 0 else i18n_message("gameVersions.delta.counting"))
+        elif item.total_bytes > 0:
             amount = f"{human_size(max(0, item.downloaded))} / {human_size(item.total_bytes)}"
         speed = "" if item.speed <= 0 else item.speed_text
         return {"branch": item.ref_id,
@@ -1217,6 +1222,7 @@ class DownloadManager(QObject):
                 item.downloaded = 0
                 item._progress_override = 0.0
             item.total_bytes = max(0, int(total_bytes or item.total_bytes or 0))
+            item.delta_bytes = None
             item.speed = 0.0
             item._last_sample = None
             item.subtitle = source_label
@@ -1241,6 +1247,22 @@ class DownloadManager(QObject):
             item.reinstall_game = bool(reinstall_game)
             self._model.append(item)
         self._model.touch_all()
+        self._emit_counts()
+
+    @Slot(str, object)
+    def setGameVersionDelta(self, branch: str, size: int) -> None:
+        """Aktualizacja: procent z DepotDownloadera obejmuje też sprawdzanie plików na dysku, więc nie wolno
+        przeliczać go na bajty całej gry (wychodziło "pobrano 19 GB" i prędkość 1 GB/s)."""
+        item = next((i for i in reversed(self._model.items) if i.kind == "game" and i.ref_id == branch), None)
+        if item is None:
+            return
+        item.delta_bytes = int(size)
+        item.total_bytes = 0
+        item.downloaded = 0
+        item.speed = 0.0
+        item._last_sample = None
+        self._model.touch(self._model.row_of(item.id))
+        self.gameTransferChanged.emit()
         self._emit_counts()
 
     @Slot(str, float, str)
@@ -1307,6 +1329,8 @@ class DownloadManager(QObject):
             self._schedule_next_game_download()
             return
         if state == "completed":
+            if (getattr(item, "delta_bytes", None) or -1) >= 0:
+                item.total_bytes = item.delta_bytes  # w historii prawdziwy rozmiar aktualizacji
             if item.total_bytes > 0:
                 item.downloaded = item.total_bytes
             item._progress_override = 1.0

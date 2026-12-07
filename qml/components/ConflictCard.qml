@@ -17,6 +17,11 @@ Item {
     property string fileText: ""
     property string reasonText: ""
 
+    // pełna nazwa, nie pierwszy wyraz: "Testowy mod 1" i "Testowy mod 2" dawały dwa identyczne przyciski
+    function shortName(name) {
+        return name.length > 30 ? name.slice(0, 29) + "…" : name
+    }
+
     implicitHeight: content.implicitHeight + 48
 
     // ---- card background -------------------------------------------------- #
@@ -139,14 +144,14 @@ Item {
             spacing: 10
 
             SecondaryButton {
-                text: I18n.format("conflicts.card.keepA", {name: root.modAName.split(" ")[0]})
+                text: I18n.format("conflicts.card.keepA", {name: root.shortName(root.modAName)})
                 icon: "check"
                 compact: true
                 onClicked: root.resolveRequested(root.modAId, root.modBId)
             }
 
             SecondaryButton {
-                text: I18n.format("conflicts.card.keepB", {name: root.modBName.split(" ")[0]})
+                text: I18n.format("conflicts.card.keepB", {name: root.shortName(root.modBName)})
                 icon: "check"
                 compact: true
                 onClicked: root.resolveRequested(root.modBId, root.modAId)

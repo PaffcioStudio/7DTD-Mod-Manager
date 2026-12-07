@@ -764,7 +764,7 @@ PageShell {
                         }
 
                         Text {
-                            text: ((Downloads.gameTransfer.text || "") !== "" ? Downloads.gameTransfer.text + "  |  " : "")
+                            text: ((Downloads.gameTransfer.text || "") !== "" ? I18n.resolveMessage(Downloads.gameTransfer.text) + "  |  " : "")
                                   + (GameVersions.status !== "" ? I18n.resolveMessage(GameVersions.status) : I18n.t("steamReleases.downloadStatus"))
                             color: Theme.textMuted
                             font.pixelSize: Typography.caption
@@ -1072,7 +1072,7 @@ PageShell {
                                              ? " · " + fmtSize(branchRow.modelData.size_bytes) : "")
                                           + (Downloads.gameTransfer.branch === branchRow.modelData.branch
                                              && (Downloads.gameTransfer.text || "") !== ""
-                                             ? "  |  " + Downloads.gameTransfer.text : "")
+                                             ? "  |  " + I18n.resolveMessage(Downloads.gameTransfer.text) : "")
                                     color: Theme.textMuted
                                     font.pixelSize: Typography.caption
                                     font.family: Theme.fontFamily

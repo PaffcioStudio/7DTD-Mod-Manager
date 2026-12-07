@@ -1229,6 +1229,9 @@ class ProfileManager(QObject):
                 self._model.set_profiles(
                     [self._to_profile(i, idx) for idx, i in enumerate(self._instances)], self._active_id)
 
+        if not self._sync_mods(instance):
+            return
+
         launch_target = instance.game_branch or "Steam"
         first_start = game_process.pending_first_start(
             instance.game_branch,
@@ -1285,6 +1288,21 @@ class ProfileManager(QObject):
             return
         self._launch_in_progress = False
         self.launchInProgressChanged.emit()
+
+    def _sync_mods(self, instance) -> bool:
+        """Przed startem folder Mods musi odpowiadać liście modów. False = nie uruchamiamy gry."""
+        if instance.is_default:
+            return True
+        if library_ops.is_game_modifying_library_content():
+            self._bus.toastKey("toast.instances.buildBlockedRunning", {}, "warning")
+            return False
+        try:
+            inst.sync_mods_before_launch(instance, library.load_library_entries(), library.load_activation_state())
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Mods sync before launch failed")
+            self._bus.toastKey("toast.instances.buildFailed", {"name": instance.name, "summary": str(exc)}, "error")
+            return False
+        return True
 
     @Slot()
     def launchActive(self) -> None:
