@@ -324,7 +324,7 @@ Item {
                         DetailStat { icon: "download";   label: I18n.t("mod.drawer.downloads"); value: drawer.modData.downloadsText !== undefined ? drawer.modData.downloadsText : "-" }
                         DetailStat { icon: "calendar";   label: I18n.t("mod.drawer.installed"); value: drawer.modData.installedText !== undefined ? I18n.resolveMessage(drawer.modData.installedText) : "-" }
                         DetailStat { icon: "clock";      label: I18n.t("mod.drawer.updated");  value: drawer.modData.updatedText !== undefined ? I18n.resolveMessage(drawer.modData.updatedText) : "-" }
-                        DetailStat { icon: "tag";        label: I18n.t("mod.drawer.game");     value: drawer.modData.gameVersion !== undefined ? drawer.modData.gameVersion : "-" }
+                        DetailStat { icon: "tag";        label: I18n.t("mod.drawer.game");     value: drawer.modData.gameVersion ? drawer.modData.gameVersion : "-" }
                     }
 
                     // description
@@ -391,7 +391,8 @@ Item {
 
                         Text {
                             Layout.fillWidth: true
-                            text: "7 Days to Die " + (drawer.modData.gameVersion !== undefined ? drawer.modData.gameVersion : "")
+                            text: drawer.modData.gameVersion ? "7 Days to Die " + drawer.modData.gameVersion
+                                  : I18n.t("mod.drawer.gameUnknown")
                             color: Theme.textSecondary
                             font.pixelSize: Typography.small
                             font.family: Theme.fontFamily

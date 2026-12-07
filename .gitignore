@@ -33,7 +33,9 @@ dist/
 squashfs-root/
 
 # Documents
-!docs/screenshots/
+# On GitHub docs/ holds only screenshots; other notes there stay local (mygit keeps them).
+/docs/*
+!/docs/screenshots/
 RESUME.md
 
 # Local tools

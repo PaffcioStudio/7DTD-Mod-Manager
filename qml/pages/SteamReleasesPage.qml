@@ -20,6 +20,7 @@ PageShell {
     property bool importFeedbackError: false
     property string codeFeedback: ""
     property string selectedHistoricalBranch: "alpha5.0"
+    property bool legacyExpanded: false     // domyślnie zwinięte: zajmuje pół ekranu
     readonly property var selectedHistorical: {
         const releases = GameVersions.historicalReleases
         for (let i = 0; i < releases.length; ++i) {
@@ -72,7 +73,7 @@ PageShell {
         var date = new Date(value)
         if (isNaN(date.getTime()))
             return String(value)
-        return Qt.formatDateTime(date, "yyyy-MM-dd HH:mm")
+        return Qt.formatDateTime(date, Settings.datePattern + " " + Settings.timePattern)
     }
 
     function openSteamArea() {
@@ -99,12 +100,44 @@ PageShell {
         )
     }
 
+    function isQueued(branch) {
+        return (GameVersions.updateQueue || []).indexOf(branch) >= 0
+    }
+
+    // numer kopii na dysku (z plików gry) i numer gałęzi wg Steama
+    function localVersion(branch) {
+        const item = (GameVersions.versions || []).find(v => v.branch === branch)
+        return item && item.game_version ? item.game_version : ""
+    }
+    function steamVersion(branch) {
+        const item = (GameVersions.available || []).find(v => v.branch === branch)
+        return item && item.version_name ? item.version_name : ""
+    }
+    // dla public / latest_experimental nazwa gałęzi nie mówi, co to za wersja
+    function followsNewest(branch) {
+        return !/^(v\d|alpha)/.test(branch)
+    }
+    function versionChangeNote(branch) {
+        const local = localVersion(branch)
+        if (local === "") return ""
+        const remote = steamVersion(branch)
+        let note = "\n\n" + I18n.format("steamReleases.haveVersion", {local: local})
+        if (remote !== "") {
+            note += " " + I18n.format("steamReleases.steamVersion", {remote: remote})
+            if (local.split(" (")[0] !== remote)
+                note += " " + I18n.t("steamReleases.versionChanges")
+        }
+        return note
+    }
+
     function askReinstallRelease(branch) {
         pendingReinstallBranch = branch
+        const update = GameVersions.outdatedBranches.indexOf(branch) >= 0
         reinstallModal.ask(
-            I18n.t("steamReleases.reinstallTitle"),
-            I18n.format("steamReleases.reinstallMessage", {branch: branch}),
-            I18n.t("steamReleases.reinstallConfirm"),
+            I18n.t(update ? "steamReleases.updateTitle" : "steamReleases.reinstallTitle"),
+            I18n.format(update ? "steamReleases.updateMessage" : "steamReleases.reinstallMessage", {branch: branch})
+                + (update ? page.versionChangeNote(branch) : ""),
+            I18n.t(update ? "steamReleases.update" : "steamReleases.reinstallConfirm"),
             false
         )
     }
@@ -122,10 +155,35 @@ PageShell {
         onConfirmed: {
             const branch = page.pendingReinstallBranch
             page.pendingReinstallBranch = ""
-            if (branch !== "")
+            if (branch === "")
+                return
+            if (GameVersions.busy)
+                GameVersions.queueUpdate(branch)    // po bieżącym pobieraniu
+            else
                 GameVersions.reinstall(branch)
         }
         onRejected: page.pendingReinstallBranch = ""
+    }
+
+    property string pendingCancelBranch: ""
+
+    function askCancelDownload(branch) {
+        pendingCancelBranch = branch
+        cancelDownloadModal.ask(
+            I18n.t("steamReleases.cancelTitle"),
+            I18n.format("steamReleases.cancelMessage", {branch: branch}),
+            I18n.t("steamReleases.cancelConfirm"), true)
+    }
+
+    ConfirmModal {
+        id: cancelDownloadModal
+        onConfirmed: {
+            const branch = page.pendingCancelBranch
+            page.pendingCancelBranch = ""
+            if (branch !== "")
+                Downloads.cancelGameVersion(branch)
+        }
+        onRejected: page.pendingCancelBranch = ""
     }
 
     ConfirmModal {
@@ -381,16 +439,42 @@ PageShell {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 10
-                        Icon { name: "archive"; size: 19; tint: Theme.accent }
+                        Icon { name: "package"; size: 19; tint: Theme.accent }
                         Text {
                             text: I18n.t("steamReleases.legacy.title")
                             color: Theme.text
                             font.pixelSize: Typography.h2
                             font.weight: Font.DemiBold
                             font.family: Theme.fontFamily
-                            Layout.fillWidth: true
                         }
+                        Text {
+                            Layout.fillWidth: true
+                            text: page.legacyExpanded ? "" : I18n.t("steamReleases.legacy.collapsedHint")
+                            color: Theme.textMuted
+                            font.pixelSize: Typography.caption
+                            font.family: Theme.fontFamily
+                            elide: Text.ElideRight
+                        }
+                        Icon {
+                            name: "chevron-right"
+                            size: 16
+                            tint: Theme.textSecondary
+                            rotation: page.legacyExpanded ? 90 : 0
+                            Behavior on rotation { NumberAnimation { duration: Theme.animationsEnabled ? 160 : 0 } }
+                        }
+                        TapHandler {
+                            gesturePolicy: TapHandler.ReleaseWithinBounds
+                            onTapped: page.legacyExpanded = !page.legacyExpanded
+                        }
+                        HoverHandler { cursorShape: Qt.PointingHandCursor }
                     }
+
+                    ColumnLayout {
+                    id: legacyBody
+                    objectName: "legacyBody"
+                    visible: page.legacyExpanded
+                    Layout.fillWidth: true
+                    spacing: 10
 
                     Text {
                         Layout.fillWidth: true
@@ -547,6 +631,7 @@ PageShell {
                         font.family: Theme.fontFamily
                         wrapMode: Text.WordWrap
                     }
+                    }
                 }
             }
 
@@ -679,7 +764,8 @@ PageShell {
                         }
 
                         Text {
-                            text: GameVersions.status !== "" ? I18n.resolveMessage(GameVersions.status) : I18n.t("steamReleases.downloadStatus")
+                            text: ((Downloads.gameTransfer.text || "") !== "" ? Downloads.gameTransfer.text + "  |  " : "")
+                                  + (GameVersions.status !== "" ? I18n.resolveMessage(GameVersions.status) : I18n.t("steamReleases.downloadStatus"))
                             color: Theme.textMuted
                             font.pixelSize: Typography.caption
                             font.family: Theme.fontFamily
@@ -756,7 +842,7 @@ PageShell {
                             required property var modelData
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
-                            Layout.preferredHeight: 72
+                            Layout.preferredHeight: 86   // jedna wysokość, także bez linii o aktualizacji
                             radius: 13
                             color: Theme.bg2
                             border.width: 1
@@ -783,14 +869,37 @@ PageShell {
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 2
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Text {
+                                            text: installedCard.modelData.branch
+                                            color: Theme.text
+                                            font.pixelSize: Typography.body
+                                            font.weight: Font.DemiBold
+                                            font.family: Theme.fontFamily
+                                            elide: Text.ElideRight
+                                            // nazwa gałęzi ma pierwszeństwo przed numerem
+                                            Layout.minimumWidth: Math.min(implicitWidth, 170)
+                                        }
+                                        // numer z plików gry: nazwa gałęzi go nie zdradza
+                                        Text {
+                                            visible: !!installedCard.modelData.game_version
+                                            text: I18n.format("steamReleases.gameVersionShort", {version: installedCard.modelData.game_version || ""})
+                                            color: Theme.accent
+                                            font.pixelSize: Typography.caption
+                                            font.family: Theme.fontFamily
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+                                    }
                                     Text {
-                                        text: installedCard.modelData.branch
-                                        color: Theme.text
-                                        font.pixelSize: Typography.body
+                                        visible: installedCard.modelData.update_available === true
+                                        text: I18n.t("steamReleases.updateAvailable")
+                                        color: Theme.warning
+                                        font.pixelSize: Typography.caption
                                         font.weight: Font.DemiBold
                                         font.family: Theme.fontFamily
-                                        elide: Text.ElideRight
-                                        Layout.fillWidth: true
                                     }
                                     Text {
                                         text: installedCard.modelData.installed
@@ -804,6 +913,18 @@ PageShell {
                                         elide: Text.ElideRight
                                         Layout.fillWidth: true
                                     }
+                                }
+
+                                SecondaryButton {
+                                    readonly property bool running: GameVersions.downloadingBranch === installedCard.modelData.branch && GameVersions.busy
+                                    readonly property bool queued: page.isQueued(installedCard.modelData.branch)
+                                    visible: running || queued || installedCard.modelData.update_available === true
+                                    text: I18n.t(running ? "common.confirm.cancel" : queued ? "steamReleases.queued" : "steamReleases.update")
+                                    icon: running ? "x" : queued ? "clock" : "download"
+                                    compact: true
+                                    onClicked: running ? page.askCancelDownload(installedCard.modelData.branch)
+                                             : queued ? GameVersions.removeFromQueue(installedCard.modelData.branch)
+                                             : page.askReinstallRelease(installedCard.modelData.branch)
                                 }
 
                                 IconButton {
@@ -874,7 +995,8 @@ PageShell {
                             GameVersions.downloadingBranch === branchRow.modelData.branch
 
                         Layout.fillWidth: true
-                        implicitHeight: downloading ? 82 : 64
+                        implicitHeight: (downloading ? 82 : 64)
+                            + (GameVersions.outdatedBranches.indexOf(modelData.branch) >= 0 ? 16 : 0)
                         radius: 13
                         color: branchHover.hovered ? Theme.bg3 : Theme.bg2
                         border.width: 1
@@ -934,9 +1056,23 @@ PageShell {
                                 }
 
                                 Text {
-                                    text: "build " + branchRow.modelData.buildid
+                                    visible: GameVersions.outdatedBranches.indexOf(branchRow.modelData.branch) >= 0
+                                    text: I18n.t("steamReleases.updateAvailable")
+                                    color: Theme.warning
+                                    font.pixelSize: Typography.caption
+                                    font.weight: Font.DemiBold
+                                    font.family: Theme.fontFamily
+                                }
+
+                                Text {
+                                    text: (page.followsNewest(branchRow.modelData.branch) && branchRow.modelData.version_name
+                                             ? I18n.format("steamReleases.nowVersion", {version: branchRow.modelData.version_name}) + " · " : "")
+                                          + "build " + branchRow.modelData.buildid
                                           + (branchRow.modelData.size_bytes > 0
                                              ? " · " + fmtSize(branchRow.modelData.size_bytes) : "")
+                                          + (Downloads.gameTransfer.branch === branchRow.modelData.branch
+                                             && (Downloads.gameTransfer.text || "") !== ""
+                                             ? "  |  " + Downloads.gameTransfer.text : "")
                                     color: Theme.textMuted
                                     font.pixelSize: Typography.caption
                                     font.family: Theme.fontFamily
@@ -962,14 +1098,24 @@ PageShell {
                             }
 
                             SecondaryButton {
-                                visible: branchRow.installed && GameVersions.versions.some(function(v) {
+                                visible: branchRow.downloading && GameVersions.busy
+                                text: I18n.t("common.confirm.cancel")
+                                icon: "x"
+                                compact: true
+                                onClicked: page.askCancelDownload(branchRow.modelData.branch)
+                            }
+
+                            SecondaryButton {
+                                visible: !branchRow.downloading && branchRow.installed && GameVersions.versions.some(function(v) {
                                     return v.branch === branchRow.modelData.branch && v.origin !== "imported"
                                 })
-                                text: I18n.t("steamReleases.reinstall")
-                                icon: "refresh-cw"
+                                readonly property bool outdated: GameVersions.outdatedBranches.indexOf(branchRow.modelData.branch) >= 0
+                                readonly property bool queued: page.isQueued(branchRow.modelData.branch)
+                                text: I18n.t(queued ? "steamReleases.queued" : outdated ? "steamReleases.update" : "steamReleases.reinstall")
+                                icon: queued ? "clock" : outdated ? "download" : "refresh-cw"
                                 compact: true
-                                disabled: GameVersions.busy
-                                onClicked: page.askReinstallRelease(branchRow.modelData.branch)
+                                onClicked: queued ? GameVersions.removeFromQueue(branchRow.modelData.branch)
+                                                  : page.askReinstallRelease(branchRow.modelData.branch)
                             }
 
                             SecondaryButton {
@@ -988,11 +1134,14 @@ PageShell {
                                 Layout.preferredWidth: 112
                                 Layout.minimumWidth: 112
                                 Layout.maximumWidth: 112
-                                text: branchRow.installed ? I18n.t("steamReleases.downloaded")
-                                      : branchRow.downloading
-                                        ? Math.round(GameVersions.progress) + "%"
-                                        : I18n.t("steamReleases.download")
-                                icon: branchRow.installed ? "check" : "download"
+                                // pobieranie ma pierwszeństwo: przy aktualizacji
+                                // gałąź jest już zainstalowana, a kręcił się "ptaszek"
+                                text: branchRow.downloading
+                                      ? Math.round(GameVersions.progress) + "%"
+                                      : branchRow.installed ? I18n.t("steamReleases.downloaded")
+                                      : I18n.t("steamReleases.download")
+                                icon: branchRow.downloading ? "refresh-cw"
+                                      : branchRow.installed ? "check" : "download"
                                 busy: branchRow.downloading
                                 disabled: GameVersions.busy || branchRow.installed
                                 onClicked: GameVersions.download(branchRow.modelData.branch)

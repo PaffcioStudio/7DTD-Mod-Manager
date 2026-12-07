@@ -2,7 +2,8 @@
 
 Czysta logika, bez Qt. Plik miniatury zapisywany jest w
 cache/thumbs/<library_id>.<ext> - OBECNOŚĆ PLIKU = ikona jest,
-brak = przy następnym uruchomieniu program spróbuje ponownie.
+brak = program szuka jej tylko, dopóki nie wie, że jej nie ma
+(thumbs-missing.json). Błąd sieci nie liczy się jako brak ikony.
 
 Dopasowanie modu Biblioteki do strony: wyszukiwanie po nazwie
 (dokładnie → prefiks na granicy słowa, ta sama heurystyka co przy
@@ -55,6 +56,26 @@ def preload_urls() -> dict[str, str]:
     return out
 
 
+def _missing_file() -> Path:
+    return fs.data_dir() / "thumbs-missing.json"
+
+
+def load_missing() -> dict[str, str]:
+    """{library_id: wersja moda}, dla których ikony nie znaleziono."""
+    data = fs.read_json(_missing_file(), {})
+    return data if isinstance(data, dict) else {}
+
+
+def mark_missing(library_id: str, version: str) -> None:
+    data = load_missing()
+    data[library_id] = version
+    fs.write_json(_missing_file(), data)
+
+
+def forget_missing() -> None:
+    fs.write_json(_missing_file(), {})
+
+
 def has_thumb(library_id: str) -> bool:
     return thumb_path(library_id) is not None
 
@@ -63,6 +84,10 @@ def search_thumb_url(name: str) -> tuple[str, str] | None:
     """(slug, url_miniatury) dla nazwy moda albo None bez pewnego trafienia."""
     try:
         result = discover.fetch_catalog(query=name)
+        if result.get("offline") and not result.get("items"):
+            raise requests.ConnectionError("catalog unavailable")
+    except (requests.ConnectionError, requests.Timeout):
+        raise  # brak sieci to nie "brak ikony"
     except Exception as exc:  # noqa: BLE001 - sieć/parsowanie: brak wyniku
         logger.warning("Thumbnail lookup for %r failed: %s", name, exc)
         return None
@@ -102,6 +127,9 @@ def download_thumb(url: str, library_id: str) -> Path | None:
         logger.warning("Thumbnail %s: write error: %s", library_id, exc)
         part.unlink(missing_ok=True)
         return None
+    except (requests.ConnectionError, requests.Timeout):
+        part.unlink(missing_ok=True)
+        raise
     except Exception as exc:  # noqa: BLE001 - sieciowe: brak miniatury
         logger.warning("Thumbnail %s: %s", library_id, exc)
         part.unlink(missing_ok=True)
@@ -177,6 +205,8 @@ def cache_web_thumbnails(slug: str, library_ids: list[str], url: str = "") -> No
         if first is not None:
             for mod_id in missing[1:]:
                 cache_banner(first, mod_id)
+    except (requests.ConnectionError, requests.Timeout):
+        raise
     except Exception as exc:
         # Awaria obrazka nie może zepsuć poprawnie zainstalowanego moda.
         logger.warning("Thumbnail for %s: %s", slug, exc)

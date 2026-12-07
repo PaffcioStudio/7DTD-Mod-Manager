@@ -5,9 +5,31 @@ import "components"
 import "pages"
 import "theme"
 import "i18n"
+import "i18n/searchIndex.js" as SearchIndex
 
 ApplicationWindow {
     id: window
+
+    // zamknięcie w trakcie kopii zostawiłoby połówkę
+    onClosing: (close) => {
+        if (Modpacks.busy === true) {
+            close.accepted = false
+            toasts.show(I18n.t("main.backupRunning"), "warning")
+        }
+    }
+
+    ConfirmModal {
+        id: interruptedBackup
+        onConfirmed: Bus.goTo("modpacks")
+    }
+    Timer {
+        interval: 900
+        running: !!(Modpacks.interrupted && Modpacks.interrupted.operation)
+        onTriggered: interruptedBackup.ask(
+            I18n.t("main.interrupted.title"),
+            I18n.format("main.interrupted." + Modpacks.interrupted.operation, {name: Modpacks.interrupted.name}),
+            I18n.t("main.interrupted.open"), false)
+    }
 
     function openOnlineSearch(text) {
         const phrase = String(text || "").trim()
@@ -128,7 +150,7 @@ ApplicationWindow {
         "protons": [I18n.t("nav.protons"), I18n.t("protons.help")],
         "steam_releases": [I18n.t("steamReleases.title"), I18n.t("steamReleases.subtitle")],
         "game_profiles": [I18n.t("gameProfiles.title"), GameProfiles.count > 0 ? I18n.format("gameProfiles.subtitle.count", {count: GameProfiles.count}) : I18n.t("gameProfiles.subtitle.none")],
-        "modpacks": [I18n.t("backups.title"), Modpacks.count > 0 ? I18n.format("backups.items", {count: Modpacks.count}) : I18n.t("backups.caption")],
+        "modpacks": [I18n.t("backups.title"), Modpacks.count > 0 ? I18n.format("backups.count", {count: Modpacks.count}) : I18n.t("backups.caption")],
         "downloads": [I18n.t("downloads.title"), Downloads.activeCount > 0 ? I18n.format("downloads.caption", {active: Downloads.activeCount, completed: Downloads.completedCount}) : I18n.t("downloads.caption.none")],
         "discover": [I18n.t("discover.title"), I18n.t("discover.subtitle")],
         "updates": [I18n.t("updates.title"), Mods.updateCount > 0 ? I18n.format("updates.pageSubtitle.withUpdates", {count: Mods.updateCount}) : I18n.t("updates.pageSubtitle.current")],
@@ -163,6 +185,8 @@ ApplicationWindow {
             implicitHeight: window.height
             activePage: pageStack.currentPage
             updatesCount: Mods.updateCount
+            gameUpdatesCount: (GameVersions.outdatedBranches || []).length
+            protonNews: Protons.hasNews === true
             downloadsActive: Downloads.activeCount
             titleBarDragEnabled: window.frameless
 
@@ -190,9 +214,8 @@ ApplicationWindow {
                 searchVisible: true
                 searchText: GlobalSearch.query
                 gameDetected: Game.isDetected
-                gameTooltip: Game.isDetected
-                    ? I18n.format("app.gameDetectedTooltip", {path: Game.executablePath})
-                    : I18n.t("app.gameNotDetectedTooltip")
+                statusLevel: LaunchStatus.level || ""
+                gameTooltip: I18n.t(LaunchStatus.messageKey || "launchStatus.steamRunning")
                 showWindowButtons: window.frameless
                 dragEnabled: window.frameless
 
@@ -214,9 +237,17 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 clip: false
 
+                PageBackdrop {
+                    anchors.fill: parent
+                    visible: pageStack.currentPage !== "dashboard"
+                }
+
                 PageStack {
                     id: pageStack
                     anchors.fill: parent
+                    // w trakcie kopii nie wolno ruszać instancji ani ich modów
+                    locked: Modpacks.busy === true
+                    onBlocked: toasts.show(I18n.t("main.backupRunning"), "warning")
 
                     DashboardPage {}
                     ModsPage {}
@@ -231,7 +262,7 @@ ApplicationWindow {
                     }
                     ProtonsPage { objectName: "protonsPage" }
                     GameProfilesPage {}
-                    BackupsPage {}
+                    BackupsPage { id: backupsPage }
                     DownloadsPage {}
                     DiscoverPage { id: discoverPage }
                     UpdatesPage {}
@@ -289,7 +320,9 @@ ApplicationWindow {
                 item.error = Qt.binding(function() { return GlobalSearch.error })
                 item.errorKey = Qt.binding(function() { return GlobalSearch.errorKey })
                 item.errorValues = Qt.binding(function() { return GlobalSearch.errorValues })
-                item.results = Qt.binding(function() { return GlobalSearch.results })
+                item.results = Qt.binding(function() {
+                    return SearchIndex.find(GlobalSearch.query, key => I18n.t(key)).concat(GlobalSearch.results)
+                })
             }
 
             function openSearchResult(kind, itemId, title) {
@@ -310,6 +343,18 @@ ApplicationWindow {
                 } else if (kind === "instance") {
                     pageStack.go("profiles")
                     Qt.callLater(function() { profilesPage.openEditor(itemId) })
+                } else if (kind === "backup") {
+                    backupsPage.nameFilter = title
+                    pageStack.go("modpacks")
+                } else if (kind === "gameProfile" || kind === "gameDefaults") {
+                    pageStack.go("game_profiles")
+                } else if (kind === "gameVersion") {
+                    pageStack.go("steam_releases")
+                } else if (kind === "proton") {
+                    pageStack.go("protons")
+                } else if (kind === "settings") {
+                    pageStack.go("settings")
+                    settingsPage.openSection(itemId)
                 }
             }
 
@@ -498,8 +543,18 @@ ApplicationWindow {
         }
     }
 
+    // jedno powiadomienie na sesję o nowszych kompilacjach na Steamie
+    property bool gameUpdatesAnnounced: false
+
     Connections {
         target: GameVersions
+        function onChanged() {
+            const outdated = GameVersions.outdatedBranches || []
+            if (window.gameUpdatesAnnounced || outdated.length === 0)
+                return
+            window.gameUpdatesAnnounced = true
+            toasts.show(I18n.format("main.gameUpdates", {branches: outdated.join(", ")}), "warning", "", 20000)
+        }
         function onAccountConnected(username) {
             toasts.show(I18n.format("main.accountConnected", {username: username}), "success")
         }
@@ -590,11 +645,17 @@ ApplicationWindow {
     Component.onCompleted: {
         // geometria (etap 14): zapamiętany rozmiar/maksymalizacja; argumenty
         // Boot (screenshoty) mają pierwszeństwo
+        // Rozmiar startowy przypisujemy raz: żywe powiązanie z Settings
+        // cofało zmaksymalizowane okno, gdy tylko zapisała się jego geometria.
+        window.width = window.width
+        window.height = window.height
         if ((Boot.width || 0) <= 0 && Settings.windowMaximized)
             window.showMaximized()
 
         if (Boot.page !== "") {
             pageStack.go(Boot.page)
+            if (Boot.page === "settings" && (Boot.section || "") !== "")
+                Qt.callLater(() => settingsPage.openSection(Boot.section))
         }
         if (Boot.drawerMod !== "") {
             const dm = Boot.drawerMod

@@ -29,6 +29,9 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtCore import QUrl
 
+from backend import library_previous
+from backend import mod_favorites
+from backend import update_results
 from backend import library as library_model
 from backend import library_ops
 from backend import mod_thumbs
@@ -281,6 +284,7 @@ class ModProxyModel(QSortFilterProxyModel):
         self._search = ""
         self._source_filter = "all"
         self._filter = self.MODE_ALL
+        self.favorites: set[str] = mod_favorites.load()
         self._sort = "custom"
         self._sort_desc = False
         self.setDynamicSortFilter(False)
@@ -368,6 +372,11 @@ class ModProxyModel(QSortFilterProxyModel):
             self.sort(0, order)
 
     def lessThan(self, left: QModelIndex, right: QModelIndex) -> bool:
+        # ulubione zawsze na górze, także przy odwróconym sortowaniu
+        a_fav = left.data(ModListModel.IdRole) in self.favorites
+        b_fav = right.data(ModListModel.IdRole) in self.favorites
+        if a_fav != b_fav:
+            return a_fav if self.sortOrder() == Qt.SortOrder.AscendingOrder else b_fav
         if self._sort == "custom":
             return left.row() < right.row()
         roles = {
@@ -452,6 +461,8 @@ class ModProxyModel(QSortFilterProxyModel):
 class ModManager(QObject):
     countsChanged = Signal()
     searchTextChanged = Signal()
+    favoritesChanged = Signal()
+    previousVersionsChanged = Signal()
     sourceFilterChanged = Signal()
     filterModeChanged = Signal()
     sortModeChanged = Signal()
@@ -468,6 +479,8 @@ class ModManager(QObject):
     updateCheckReady = Signal(list, int)   # [(mod_id, UpdateInfo)], failed_count
     updateCheckFinished = Signal(int, int) # found, failed
     updateCheckBusyChanged = Signal()
+    updateCheckProgress = Signal(int, int, str)  # sprawdzono, wszystkich, teraz (z wątku)
+    updateCheckProgressChanged = Signal()
     # miniatury ikon (etap 17); worker -> GUI
     thumbReady = Signal(str, str)          # library_id, file:// URL
     thumbStatusText = Signal(str)          # "12/36" - postęp dla strony Mody
@@ -510,6 +523,7 @@ class ModManager(QObject):
         # (library.json + activation.json), isolated from the legacy
         # manager. Demo seed data is kept as an internal/testing capability.
         self._library_entries: list[LibraryModEntry] = library_model.load_library_entries()
+        self._previous_versions = library_previous.versions()
         self._activation = library_model.load_activation_state()
         self._modified_files: dict[str, list[str]] = {}
         self.libraryRemoved.connect(self._on_library_removed)
@@ -529,6 +543,9 @@ class ModManager(QObject):
         # przy starcie wyłącznie jako opt-in w Ustawieniach (autoCheckUpdates)
         self._update_check_busy = False
         self.updateCheckReady.connect(self._on_update_check_ready)
+        self.updateCheckProgress.connect(self._on_update_check_progress)
+        self._update_check_done = self._update_check_total = 0
+        self._update_check_current = ""
         QTimer.singleShot(9000, self._auto_check_if_enabled)
 
         # etap 17: miniatury ikon modów - ściągane w tle przy starcie
@@ -555,15 +572,18 @@ class ModManager(QObject):
             self._bus.toastKey("toast.mods.updateCheckBusy", {}, "info")
             return
         pairs = []
+        names = {}
         for mod in self._model.mods:
             entry = self.library_entry(mod.id)
             if entry is not None:
                 pairs.append((mod.id, entry))
+                names[mod.id] = mod.name
         if not pairs:
             self._bus.toastKey("toast.mods.noModsToCheck", {}, "info")
             return
         self._update_check_busy = True
         self.updateCheckBusyChanged.emit()
+        self._on_update_check_progress(0, len(pairs), "")
 
         def worker() -> None:
             import time as _time
@@ -573,6 +593,7 @@ class ModManager(QObject):
             for index, (mod_id, entry) in enumerate(pairs):
                 if index:
                     _time.sleep(0.8)   # grzecznościowa pauza dla serwisu
+                self.updateCheckProgress.emit(index, len(pairs), names[mod_id])
                 try:
                     info = mod_updates.check_update(entry, client)
                 except Exception as exc:  # noqa: BLE001 - per-mod błąd nie stopuje
@@ -582,6 +603,7 @@ class ModManager(QObject):
                     failed += 1
                 else:
                     results.append((mod_id, info))
+            self.updateCheckProgress.emit(len(pairs), len(pairs), "")
             self.updateCheckReady.emit(results, failed)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -592,14 +614,17 @@ class ModManager(QObject):
         # odśwież wpisy - sprawdzanie mogło dopisać web_slug do rejestru
         self._library_entries = library_model.load_library_entries()
         found = 0
+        checked: dict[str, tuple[str, str]] = {}
         for mod_id, info in results:
             mod = self._model.mod_by_id(mod_id)
             if mod is None:
                 continue
             mod.new_version = info.site_version if info.has_update else ""
+            checked[mod_id] = (mod.version, mod.new_version)
             self._model.touch(mod_id)
             if info.has_update:
                 found += 1
+        update_results.save(checked)
         self.countsChanged.emit()
         if found or failed:
             key = "toast.mods.updateCheckSummary" if failed else "toast.mods.updateCheckSummaryFound"
@@ -630,10 +655,13 @@ class ModManager(QObject):
             self._thumb_rescan_pending = True
             return
         todo = []
+        missing = mod_thumbs.load_missing()
         for mod in self._model.mods:
             entry = self.library_entry(mod.id)
             if (entry is None or mod_thumbs.has_thumb(entry.library_id)
-                    or entry.library_id in self._thumb_failed):
+                    or entry.library_id in self._thumb_failed
+                    # nowa wersja moda dostaje kolejną szansę
+                    or missing.get(entry.library_id) == entry.version):
                 continue
             todo.append((mod.id, entry))
         if not todo:
@@ -673,6 +701,7 @@ class ModManager(QObject):
                     _time.sleep(0.5)
                 if index:
                     _time.sleep(0.9)
+                answered = False   # serwis odpowiedział (więc brak = brak)
                 try:
                     slug = mod_updates.slug_from_source(entry.source)
                     if slug:
@@ -680,11 +709,14 @@ class ModManager(QObject):
                         path = mod_thumbs.thumb_path(entry.library_id)
                     else:
                         path = mod_thumbs.resolve_and_download(name, entry.library_id)
+                    answered = True
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Thumbnail %s: %s", name, exc)
                     path = None
                 if path is None:
                     self._thumb_failed.add(entry.library_id)
+                    if answered:
+                        mod_thumbs.mark_missing(entry.library_id, entry.version)
                     failed += 1
                 else:
                     added += 1
@@ -694,6 +726,15 @@ class ModManager(QObject):
             self.thumbScanFinished.emit(added, failed)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    @Slot()
+    def retryThumbnails(self) -> None:
+        """Ręczne wymuszenie: zapomnij o brakach i sprawdź wszystkie ikony."""
+        mod_thumbs.forget_missing()
+        self._thumb_failed.clear()
+        self._start_thumb_scan()
+        if not self._thumb_busy:
+            self._bus.toastKey("toast.mods.thumbsComplete", {}, "success")
 
     def _on_thumb_ready(self, library_id: str, url: str) -> None:
         self._model.set_thumb(library_id, url)
@@ -736,6 +777,24 @@ class ModManager(QObject):
     @Property(bool, notify=updateCheckBusyChanged)
     def updateCheckBusy(self) -> bool:
         return self._update_check_busy
+
+    @Property(int, notify=updateCheckProgressChanged)
+    def updateCheckDone(self) -> int:
+        return self._update_check_done
+
+    @Property(int, notify=updateCheckProgressChanged)
+    def updateCheckTotal(self) -> int:
+        return self._update_check_total
+
+    @Property(str, notify=updateCheckProgressChanged)
+    def updateCheckCurrent(self) -> str:
+        return self._update_check_current
+
+    @Slot(int, int, str)
+    def _on_update_check_progress(self, done: int, total: int, current: str) -> None:
+        self._update_check_done, self._update_check_total = done, total
+        self._update_check_current = current
+        self.updateCheckProgressChanged.emit()
 
     @Property(str, notify=thumbStatusPropChanged)
     def thumbStatus(self) -> str:
@@ -799,6 +858,40 @@ class ModManager(QObject):
     @sourceFilter.setter
     def sourceFilter(self, value: str) -> None:
         self._proxy.sourceFilter = value
+
+    @Property("QVariantMap", notify=previousVersionsChanged)
+    def previousVersions(self):
+        """mod_id -> wersja sprzed ostatniej aktualizacji."""
+        return dict(getattr(self, "_previous_versions", {}))
+
+    @Slot(str)
+    def restorePreviousVersion(self, library_id: str) -> None:
+        if is_game_running():
+            self._bus.toastKey("toast.mods.restoreWhileRunning", {}, "warning")
+            return
+        current = self.library_entry(library_id)
+        replaced = current.version if current else ""
+        try:
+            entry = library_ops.restore_previous_version(library_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Could not restore the previous mod version")
+            self._bus.toastKey("toast.mods.restoreFailed", {"error": str(exc)}, "error")
+            return
+        update_results.after_restore(library_id, entry.version, replaced)
+        self.reload_library_from_disk()
+        self._bus.toastKey("toast.mods.restored",
+                           {"name": entry.title, "version": entry.version}, "success")
+
+    @Property("QStringList", notify=favoritesChanged)
+    def favoriteIds(self):
+        return sorted(self._proxy.favorites)
+
+    @Slot(str)
+    def toggleFavorite(self, library_id: str) -> None:
+        mod_favorites.toggle(library_id)
+        self._proxy.favorites = mod_favorites.load()
+        self._proxy.invalidate()
+        self.favoritesChanged.emit()
 
     @Property(int, notify=countsChanged)
     def visibleMods(self) -> int:
@@ -867,9 +960,14 @@ class ModManager(QObject):
             "tags": list(mod.tags),
             "dependencies": dependencies,
             "conflictNames": conflict_names,
-            "gameVersion": GAME_VERSION,
+            # to, co wiadomo o module - bez zgadywania ("" = nie podano)
+            "gameVersion": self._declared_game_version(mod.id),
             "thumbUrl": self._model.thumb_url(mod.id),
         }
+
+    def _declared_game_version(self, mod_id: str) -> str:
+        entry = self.library_entry(mod_id)
+        return str(getattr(entry, "game_version", "") or "") if entry else ""
 
     def _dependency_records(self, mod_id: str, instance_id: str = "") -> list[dict]:
         entry = self.library_entry(mod_id)
@@ -942,6 +1040,8 @@ class ModManager(QObject):
 
     def _reload_library(self) -> None:
         self._library_entries = library_model.load_library_entries()
+        self._previous_versions = library_previous.versions()
+        self.previousVersionsChanged.emit()
         self._model.set_thumbs(mod_thumbs.preload_urls())
         self._activation = library_model.load_activation_state()
 
@@ -955,6 +1055,7 @@ class ModManager(QObject):
         order = [str(x) for x in (state.get("order") or [])]
         position = {mod_id: i for i, mod_id in enumerate(order)}
         mods: list[Mod] = []
+        stored_updates = update_results.load()
         for entry in self._library_entries:
             try:
                 added = datetime.fromisoformat(entry.added_at)
@@ -968,7 +1069,8 @@ class ModManager(QObject):
                     category="Library",
                     source=entry.source,
                     version=entry.version or "?",
-                    new_version="",
+                    new_version=update_results.new_version_for(
+                        stored_updates, entry.library_id, entry.version or "?"),
                     enabled=self._activation.is_enabled_for(entry.library_id),
                     description=entry.description,
                     size_bytes=0,  # liczone asynchronicznie (_scan_library_async)

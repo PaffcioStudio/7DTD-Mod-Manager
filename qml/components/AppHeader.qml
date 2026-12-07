@@ -18,6 +18,8 @@ Item {
     readonly property real searchWidth: searchBox.width
     readonly property real searchBottom: searchBox.y + searchBox.height
     property bool gameDetected: false
+    // stan klienta Steam: "ok" | "warn" | "error"; pusto = tylko wykrycie gry
+    property string statusLevel: ""
     property string gameTooltip: I18n.t("app.gameNotDetectedTooltip")
     property bool showWindowButtons: false
     property bool dragEnabled: true
@@ -148,7 +150,9 @@ Item {
                 width: 9
                 height: 9
                 radius: 5
-                color: header.gameDetected ? Theme.success : Theme.textMuted
+                color: header.statusLevel === "error" ? Theme.danger
+                     : header.statusLevel === "warn" ? Theme.warning
+                     : header.statusLevel !== "" || header.gameDetected ? Theme.success : Theme.textMuted
             }
 
             HoverHandler { id: gameHover }

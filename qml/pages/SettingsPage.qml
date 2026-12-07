@@ -46,6 +46,7 @@ PageShell {
             { key: "downloads", label: I18n.t("settings.section.downloads"), icon: "download" },
             { key: "appearance", label: I18n.t("settings.section.appearance"), icon: "palette" },
             { key: "advanced", label: I18n.t("settings.section.advanced"), icon: "terminal" },
+            { key: "help", label: I18n.t("settings.section.help"), icon: "file-text" },
             { key: "about", label: I18n.t("settings.section.about"), icon: "info" }
         ]
     }
@@ -342,6 +343,34 @@ PageShell {
                     }
 
                     SettingsRow {
+                        label: I18n.t("settings.dateFormat.label")
+                        description: I18n.t("settings.dateFormat.description")
+                        DropdownButton {
+                            options: [
+                                { value: "dmy", label: "07.12.2026" },
+                                { value: "dmy-dash", label: "07-12-2026" },
+                                { value: "iso", label: "2026-12-07" },
+                                { value: "mdy", label: "12/07/2026" }
+                            ]
+                            value: Settings.dateFormat
+                            onPicked: (value) => Settings.dateFormat = value
+                        }
+                    }
+
+                    SettingsRow {
+                        label: I18n.t("settings.timeFormat.label")
+                        description: I18n.t("settings.timeFormat.description")
+                        DropdownButton {
+                            options: [
+                                { value: "24h", label: I18n.t("settings.timeFormat.24h") },
+                                { value: "12h", label: I18n.t("settings.timeFormat.12h") }
+                            ]
+                            value: Settings.timeFormat
+                            onPicked: (value) => Settings.timeFormat = value
+                        }
+                    }
+
+                    SettingsRow {
                         label: I18n.t("settings.theme.label")
                         description: I18n.t("settings.theme.description")
                         DropdownButton {
@@ -353,6 +382,20 @@ PageShell {
                             ]
                             value: Settings.themeMode
                             onPicked: (value) => Settings.themeMode = value
+                        }
+                    }
+
+                    SettingsRow {
+                        label: I18n.t("settings.onGameStart.label")
+                        description: I18n.t("settings.onGameStart.description")
+                        DropdownButton {
+                            options: [
+                                { value: "tray", label: I18n.t("settings.onGameStart.tray") },
+                                { value: "minimize", label: I18n.t("settings.onGameStart.minimize") },
+                                { value: "keep", label: I18n.t("settings.onGameStart.keep") }
+                            ]
+                            value: Settings.onGameStart
+                            onPicked: (value) => Settings.onGameStart = value
                         }
                     }
 
@@ -418,20 +461,40 @@ PageShell {
                         }
                     }
 
+                    // osobno, żeby nie pomylić z Biblioteką modów launchera
+                    Text {
+                        Layout.topMargin: 18
+                        text: I18n.t("settings.game.mods.heading")
+                        color: Theme.accent
+                        font.pixelSize: Typography.body
+                        font.weight: Font.DemiBold
+                        font.family: Theme.fontFamily
+                    }
+
                     SettingsRow {
                         label: I18n.t("settings.game.mods.label")
-                        description: Settings.modsDirectory === ""
+                        description: (Settings.modsDirectory === ""
                             ? I18n.t("settings.game.mods.notSet")
-                            : Settings.modsDirectory
+                            : Settings.modsDirectory) + "\n" + I18n.t("settings.game.mods.explain")
                         Row {
                             spacing: 8
                             SecondaryButton { text: I18n.t("settings.game.browse"); icon: "folder"; onClicked: page.openSettingsPicker("mods") }
                             SecondaryButton {
                                 text: I18n.t("settings.game.rescan")
                                 icon: "refresh-cw"
-                                visible: Settings.modsDirectory !== ""
+                                // ukryte: odświeżało Bibliotekę, nie ten folder
+                                visible: false
                                 onClicked: Mods.rescanGameMods()
                             }
+                        }
+                    }
+
+                    SettingsRow {
+                        label: I18n.t("settings.game.showDefault.label")
+                        description: I18n.t("settings.game.showDefault.description")
+                        ToggleSwitch {
+                            checked: !Profiles.defaultHidden
+                            onToggled: (checked) => Profiles.setDefaultHidden(!checked)
                         }
                     }
 
@@ -507,7 +570,7 @@ PageShell {
                 // =========================================================== #
                 SettingsSection {
                     visible: page.currentSection === "downloads"
-                    title: I18n.t("updates.title")
+                    title: I18n.t("settings.updates.sectionTitle")
                     caption: I18n.t("settings.updates.sectionCaption")
 
                     SettingsRow {
@@ -749,6 +812,115 @@ PageShell {
                         }
                     }
                 }
+
+                // =========================================================== #
+                // HELP
+                // =========================================================== #
+                    ColumnLayout {
+                    // FAQ ma własną zakładkę, żeby nie ginęło pod informacjami o programie
+                    visible: page.currentSection === "help"
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        Text {
+                            text: I18n.t("settings.about.faq")
+                            color: Theme.text
+                            font.pixelSize: Typography.h2
+                            font.weight: Font.DemiBold
+                            font.family: Theme.fontFamily
+                        }
+
+                        Text {
+                            text: I18n.t("settings.about.faqSubtitle")
+                            color: Theme.textMuted
+                            font.pixelSize: Typography.caption + 0.5
+                            font.family: Theme.fontFamily
+                        }
+
+                        Text {
+                            text: I18n.t("settings.about.faq.group.steam")
+                            Layout.fillWidth: true
+                            Layout.topMargin: 10
+                            color: Theme.textSecondary
+                            font.pixelSize: Typography.body
+                            font.weight: Font.DemiBold
+                            font.family: Theme.fontFamily
+                        }
+                        FaqItem {
+                            question: I18n.t("settings.about.faq.steamQ")
+                            answer: I18n.t("settings.about.faq.steamA")
+                        }
+                        FaqItem {
+                            question: I18n.t("settings.about.faq.gameDownloadQ")
+                            answer: I18n.t("settings.about.faq.gameDownloadA")
+                        }
+                        FaqItem {
+                            question: I18n.t("settings.about.faq.modDownloadQ")
+                            answer: I18n.t("settings.about.faq.modDownloadA")
+                        }
+                        FaqItem {
+                            question: I18n.t("settings.about.faq.modVersionQ")
+                            answer: I18n.t("settings.about.faq.modVersionA")
+                        }
+                        Text {
+                            text: I18n.t("settings.about.faq.group.instances")
+                            Layout.fillWidth: true
+                            Layout.topMargin: 10
+                            color: Theme.textSecondary
+                            font.pixelSize: Typography.body
+                            font.weight: Font.DemiBold
+                            font.family: Theme.fontFamily
+                        }
+                        FaqItem {
+                            question: I18n.t("settings.about.faq.instanceQ")
+                            answer: I18n.t("settings.about.faq.instanceA")
+                        }
+                        FaqItem {
+                            question: I18n.t("settings.about.faq.modsMissingQ")
+                            answer: I18n.t("settings.about.faq.modsMissingA")
+                        }
+                        FaqItem {
+                            question: I18n.t("settings.about.faq.gameLaunchQ")
+                            answer: I18n.t("settings.about.faq.gameLaunchA")
+                        }
+                        FaqItem {
+                            question: I18n.t("settings.about.faq.playtimeQ")
+                            answer: I18n.t("settings.about.faq.playtimeA")
+                        }
+                        FaqItem {
+                            question: I18n.t("settings.about.faq.presetsQ")
+                            answer: I18n.t("settings.about.faq.presetsA")
+                        }
+                        Text {
+                            text: I18n.t("settings.about.faq.group.maintenance")
+                            Layout.fillWidth: true
+                            Layout.topMargin: 10
+                            color: Theme.textSecondary
+                            font.pixelSize: Typography.body
+                            font.weight: Font.DemiBold
+                            font.family: Theme.fontFamily
+                        }
+                        FaqItem {
+                            question: I18n.t("settings.about.faq.appUpdatesQ")
+                            answer: I18n.t("settings.about.faq.appUpdatesA")
+                        }
+                        FaqItem {
+                            question: I18n.t("settings.about.faq.modUpdatesQ")
+                            answer: I18n.t("settings.about.faq.modUpdatesA")
+                        }
+                        FaqItem {
+                            question: I18n.t("settings.about.faq.logsQ")
+                            answer: I18n.t("settings.about.faq.logsA")
+                        }
+                        FaqItem {
+                            question: I18n.t("settings.about.faq.downloadStorageQ")
+                            answer: I18n.t("settings.about.faq.downloadStorageA")
+                        }
+                        FaqItem {
+                            question: I18n.t("settings.about.faq.backupQ")
+                            answer: I18n.t("settings.about.faq.backupA")
+                        }
+                    }
 
                 // =========================================================== #
                 // ABOUT
@@ -1014,110 +1186,6 @@ PageShell {
                                     SecondaryButton { text: I18n.t("settings.about.dataFolder"); icon: "folder"; onClicked: App.openConfigFolder() }
                                 }
                             }
-                        }
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 10
-
-                        Text {
-                            text: I18n.t("settings.about.faq")
-                            color: Theme.text
-                            font.pixelSize: Typography.h2
-                            font.weight: Font.DemiBold
-                            font.family: Theme.fontFamily
-                        }
-
-                        Text {
-                            text: I18n.t("settings.about.faqSubtitle")
-                            color: Theme.textMuted
-                            font.pixelSize: Typography.caption + 0.5
-                            font.family: Theme.fontFamily
-                        }
-
-                        Text {
-                            text: I18n.t("settings.about.faq.group.steam")
-                            Layout.fillWidth: true
-                            Layout.topMargin: 10
-                            color: Theme.textSecondary
-                            font.pixelSize: Typography.body
-                            font.weight: Font.DemiBold
-                            font.family: Theme.fontFamily
-                        }
-                        FaqItem {
-                            question: I18n.t("settings.about.faq.steamQ")
-                            answer: I18n.t("settings.about.faq.steamA")
-                        }
-                        FaqItem {
-                            question: I18n.t("settings.about.faq.gameDownloadQ")
-                            answer: I18n.t("settings.about.faq.gameDownloadA")
-                        }
-                        FaqItem {
-                            question: I18n.t("settings.about.faq.modDownloadQ")
-                            answer: I18n.t("settings.about.faq.modDownloadA")
-                        }
-                        FaqItem {
-                            question: I18n.t("settings.about.faq.modVersionQ")
-                            answer: I18n.t("settings.about.faq.modVersionA")
-                        }
-                        Text {
-                            text: I18n.t("settings.about.faq.group.instances")
-                            Layout.fillWidth: true
-                            Layout.topMargin: 10
-                            color: Theme.textSecondary
-                            font.pixelSize: Typography.body
-                            font.weight: Font.DemiBold
-                            font.family: Theme.fontFamily
-                        }
-                        FaqItem {
-                            question: I18n.t("settings.about.faq.instanceQ")
-                            answer: I18n.t("settings.about.faq.instanceA")
-                        }
-                        FaqItem {
-                            question: I18n.t("settings.about.faq.modsMissingQ")
-                            answer: I18n.t("settings.about.faq.modsMissingA")
-                        }
-                        FaqItem {
-                            question: I18n.t("settings.about.faq.gameLaunchQ")
-                            answer: I18n.t("settings.about.faq.gameLaunchA")
-                        }
-                        FaqItem {
-                            question: I18n.t("settings.about.faq.playtimeQ")
-                            answer: I18n.t("settings.about.faq.playtimeA")
-                        }
-                        FaqItem {
-                            question: I18n.t("settings.about.faq.presetsQ")
-                            answer: I18n.t("settings.about.faq.presetsA")
-                        }
-                        Text {
-                            text: I18n.t("settings.about.faq.group.maintenance")
-                            Layout.fillWidth: true
-                            Layout.topMargin: 10
-                            color: Theme.textSecondary
-                            font.pixelSize: Typography.body
-                            font.weight: Font.DemiBold
-                            font.family: Theme.fontFamily
-                        }
-                        FaqItem {
-                            question: I18n.t("settings.about.faq.appUpdatesQ")
-                            answer: I18n.t("settings.about.faq.appUpdatesA")
-                        }
-                        FaqItem {
-                            question: I18n.t("settings.about.faq.modUpdatesQ")
-                            answer: I18n.t("settings.about.faq.modUpdatesA")
-                        }
-                        FaqItem {
-                            question: I18n.t("settings.about.faq.logsQ")
-                            answer: I18n.t("settings.about.faq.logsA")
-                        }
-                        FaqItem {
-                            question: I18n.t("settings.about.faq.downloadStorageQ")
-                            answer: I18n.t("settings.about.faq.downloadStorageA")
-                        }
-                        FaqItem {
-                            question: I18n.t("settings.about.faq.backupQ")
-                            answer: I18n.t("settings.about.faq.backupA")
                         }
                     }
 

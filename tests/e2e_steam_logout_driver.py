@@ -8,6 +8,7 @@ os.environ['HOME'] = sys.argv[1]
 sys.path.insert(0, str(ROOT / 'src'))
 from PySide6.QtCore import QTimer, QPoint, QPointF, Qt
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QApplication
 from PySide6.QtQml import QQmlEngine
 from PySide6.QtTest import QTest
 from backend import game_versions as gv
@@ -17,7 +18,7 @@ language = sys.argv[2]
 assert gv.save_steam_username('logout-test')
 gv.GameVersionsManager.refreshAvailable = lambda self: None
 gv.GameVersionsManager.startAuth = lambda self: None
-original_exec = QGuiApplication.exec
+original_exec = QApplication.exec
 labels = {
     'pl': ('Wylogować konto Steam?', 'Wyloguj', 'Anuluj'),
     'en': ('Log out of Steam?', 'Log out', 'Cancel'),
@@ -85,6 +86,6 @@ def run(app):
     return original_exec()
 
 
-QGuiApplication.exec = run
+QApplication.exec = run
 sys.exit(main.main(['--page', 'steam_releases', '--language', language,
                     '--screenshot', str(Path(sys.argv[1]) / 'timeout.png'), '--wait', '20000']))

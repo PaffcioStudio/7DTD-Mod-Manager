@@ -91,6 +91,11 @@ def _read_managed_marker(mods_dir: Path) -> set[str]:
     return set()
 
 
+def managed_entry_names(mods_dir: Path) -> set[str]:
+    """Nazwy wpisów Mods utworzonych przez ostatnie budowanie launchera."""
+    return _read_managed_marker(mods_dir)
+
+
 def _write_managed_marker(mods_dir: Path, entry_names: set[str]) -> None:
     marker = mods_dir / MANAGED_MARKER_FILENAME
     payload = {"managed_entries": sorted(entry_names)}

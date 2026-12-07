@@ -25,8 +25,29 @@ PageShell {
              : item.path.indexOf("compatibilitytools.d/") >= 0 ? I18n.t("protons.source.custom")
              : I18n.t("protons.source.steam")
     }
+    // wejście w zakładkę gasi kropkę, także gdy lista dotrze już po wejściu
+    function acknowledgeNews() {
+        if (active && Protons.hasNews === true)
+            Protons.markNewsSeen()
+    }
+    Connections {
+        target: Protons
+        function onChanged() { page.acknowledgeNews() }
+    }
+    // kto korzysta z wersji; ukrycie nie odbiera jej instancjom z jawnym wyborem
+    function usageText(item) {
+        const users = item.users || []
+        const auto = item.autoUsers || []
+        const parts = []
+        if (users.length > 0)
+            parts.push(I18n.format("protons.usedBy", {count: users.length, names: users.join(", ")}))
+        if (auto.length > 0)
+            parts.push(I18n.format("protons.usedAuto", {names: auto.join(", ")}))
+        return parts.length > 0 ? parts.join("  ·  ") : I18n.t("protons.unused")
+    }
     onActiveChanged: {
         if (active) {
+            acknowledgeNews()
             Protons.refreshInstalled()
             if (Protons.available.length === 0 && !Protons.busy)
                 Protons.refreshAvailable()
@@ -130,7 +151,11 @@ PageShell {
                                 Text { text: Math.round(Protons.progress) + "%"; color: Theme.accent; font.pixelSize: Typography.body; font.weight: Font.Bold }
                             }
                             SlimProgress { Layout.fillWidth: true; value: Protons.progress / 100; barHeight: 6; indeterminate: Protons.progress <= 0 }
-                            Text { text: I18n.resolveMessage(Protons.status); color: Theme.textMuted; font.pixelSize: Typography.caption; font.family: Theme.fontFamily }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Text { Layout.fillWidth: true; text: I18n.resolveMessage(Protons.status); color: Theme.textMuted; font.pixelSize: Typography.caption; font.family: Theme.fontFamily }
+                                Text { text: Protons.transfer || ""; color: Theme.textSecondary; font.pixelSize: Typography.caption; font.family: Theme.fontFamily }
+                            }
                         }
                         SecondaryButton { text: I18n.t("protons.cancel"); compact: true; onClicked: Protons.cancel() }
                     }
@@ -174,7 +199,7 @@ PageShell {
                                 required property var modelData
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
-                                Layout.preferredHeight: 72
+                                Layout.preferredHeight: 88
                                 radius: 13
                                 color: Theme.bg2
                                 border.width: 1
@@ -193,8 +218,27 @@ PageShell {
                                     ColumnLayout {
                                         Layout.fillWidth: true
                                         spacing: 2
-                                        Text { Layout.fillWidth: true; text: installedCard.modelData.name; color: Theme.text; font.pixelSize: Typography.body; font.weight: Font.DemiBold; font.family: Theme.fontFamily; elide: Text.ElideRight }
+                                        Text { Layout.fillWidth: true; text: installedCard.modelData.name + (installedCard.modelData.hidden ? " · " + I18n.t("protons.hiddenBadge") : ""); color: installedCard.modelData.hidden ? Theme.textMuted : Theme.text; font.pixelSize: Typography.body; font.weight: Font.DemiBold; font.family: Theme.fontFamily; elide: Text.ElideRight }
                                         Text { Layout.fillWidth: true; text: page.sourceLabel(installedCard.modelData) + " · " + installedCard.modelData.path; color: Theme.textMuted; font.pixelSize: Typography.caption; font.family: Theme.fontFamily; elide: Text.ElideMiddle }
+                                        Text {
+                                            readonly property bool used: (installedCard.modelData.users || []).length + (installedCard.modelData.autoUsers || []).length > 0
+                                            Layout.fillWidth: true
+                                            text: page.usageText(installedCard.modelData)
+                                            textFormat: Text.PlainText
+                                            color: used ? Theme.accent : Theme.textMuted
+                                            font.pixelSize: Typography.caption
+                                            font.family: Theme.fontFamily
+                                            elide: Text.ElideRight
+                                            HoverHandler { id: usageHover }
+                                            ToolTip.visible: used && usageHover.hovered
+                                            ToolTip.text: page.usageText(installedCard.modelData)
+                                        }
+                                    }
+                                    SecondaryButton {
+                                        compact: true
+                                        text: I18n.t(installedCard.modelData.hidden ? "protons.restore" : "protons.hide")
+                                        icon: installedCard.modelData.hidden ? "restore" : "x"
+                                        onClicked: Protons.setHidden(installedCard.modelData.path, !installedCard.modelData.hidden)
                                     }
                                     IconButton {
                                         buttonSize: 30
@@ -257,16 +301,15 @@ PageShell {
                                         Text { text: releaseRow.modelData.name; color: Theme.text; font.pixelSize: Typography.body; font.weight: Font.DemiBold; font.family: Theme.fontFamily }
                                         StatusBadge { visible: releaseRow.latest; key: "update"; label: I18n.t("protons.latest") }
                                     }
-                                    Text { Layout.fillWidth: true; text: page.fmtSize(releaseRow.modelData.size) + (releaseRow.modelData.published ? " · " + releaseRow.modelData.published.slice(0, 10) : ""); color: Theme.textMuted; font.pixelSize: Typography.caption; font.family: Theme.fontFamily; elide: Text.ElideRight }
+                                    Text { Layout.fillWidth: true; text: page.fmtSize(releaseRow.modelData.size) + (releaseRow.modelData.published ? " · " + Qt.formatDate(new Date(releaseRow.modelData.published), Settings.datePattern || "dd.MM.yyyy") : ""); color: Theme.textMuted; font.pixelSize: Typography.caption; font.family: Theme.fontFamily; elide: Text.ElideRight }
                                     SlimProgress { Layout.fillWidth: true; visible: releaseRow.downloading; value: Protons.progress / 100; barHeight: 4 }
                                 }
                                 PrimaryButton {
-                                    Layout.preferredWidth: 112
-                                    Layout.minimumWidth: 112
-                                    Layout.maximumWidth: 112
+                                    // szerokość z treści: "Zainstalowany" nie mieścił się w 112
+                                    Layout.preferredWidth: Math.max(112, implicitWidth)
+                                    Layout.minimumWidth: Math.max(112, implicitWidth)
                                     text: releaseRow.installed ? I18n.t("protons.alreadyInstalled") : releaseRow.downloading ? Math.round(Protons.progress) + "%" : I18n.t("protons.download")
                                     icon: releaseRow.installed ? "check" : "download"
-                                    busy: releaseRow.downloading
                                     disabled: Protons.busy || releaseRow.installed
                                     onClicked: Protons.download(releaseRow.modelData.name)
                                 }

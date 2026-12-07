@@ -40,6 +40,9 @@ Modal {
         root.confirmLabel = confirmText || I18n.t("common.confirm.confirm")
         root.danger = isDanger === true
         root._fired = false
+        // opcja bywa destrukcyjna (kasowanie danych) - zgoda nie może
+        // przechodzić na kolejne pytanie
+        root.optionChecked = false
         root.title = titleText
         open()
     }

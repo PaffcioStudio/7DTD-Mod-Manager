@@ -89,5 +89,5 @@ def test_release_dates_are_displayed_day_month_year():
     from datetime import date, datetime
 
     for release, option in zip(RELEASES, release_options()):
-        assert datetime.strptime(option['date'], '%d-%m-%Y').date() == date.fromisoformat(release.date)
-    assert next(item for item in release_options() if item['branch'] == 'alpha7.3-v2')['date'] == '07-03-2014'
+        assert datetime.strptime(option['date'], '%d.%m.%Y').date() == date.fromisoformat(release.date)
+    assert next(item for item in release_options() if item['branch'] == 'alpha7.3-v2')['date'] == '07.03.2014'

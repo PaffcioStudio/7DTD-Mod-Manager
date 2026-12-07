@@ -209,6 +209,25 @@ PageShell {
                     onToggled: (checked) => { page.includeAdult = checked; page.search(1, false) }
                 }
             }
+            RowLayout {
+                // ma sens dopiero po wybraniu rodzaju
+                visible: page.provider === "web" && page.category !== ""
+                spacing: 8
+                Layout.preferredHeight: Dimensions.controlH
+
+                Text {
+                    text: I18n.t("discover.onlyCategory")
+                    color: Discover.onlyCategory ? Theme.text : Theme.textSecondary
+                    font.pixelSize: Typography.small
+                    font.weight: Font.DemiBold
+                    font.family: Theme.fontFamily
+                }
+
+                ToggleSwitch {
+                    checked: Discover.onlyCategory
+                    onToggled: (checked) => { Discover.onlyCategory = checked; page.search(1, false) }
+                }
+            }
             IconButton {
                 visible: true
                 icon: "save"

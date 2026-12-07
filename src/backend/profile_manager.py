@@ -17,6 +17,8 @@ launchActive). `create(...)` w starej sygnaturze tworzy instancję z
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import logging
 import threading
 from datetime import datetime
@@ -35,10 +37,14 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtCore import QUrl
 
+from backend import game_versions
+from backend import game_process
 from backend import instances as inst
 from backend.playtime import PlaytimeStore
 from backend import library
 from backend import library_ops
+from backend.mod_activation import managed_entry_names
+from backend import mod_favorites
 from backend.events import EventBus
 from backend.mod_manager import ModManager
 from backend.game_detector import GameDetector
@@ -58,6 +64,7 @@ class ProfileListModel(QAbstractListModel):
     DescriptionRole = IdRole + 2
     ModCountRole = IdRole + 3
     EnabledCountRole = IdRole + 4
+    PackCountRole = IdRole + 40   # mody wniesione przez paczkę (nie z Biblioteki)
     CreatedTextRole = IdRole + 5
     IsActiveRole = IdRole + 6
     ColorTagRole = IdRole + 7
@@ -81,6 +88,7 @@ class ProfileListModel(QAbstractListModel):
         DescriptionRole: b"description",
         ModCountRole: b"modCount",
         EnabledCountRole: b"enabledCount",
+        PackCountRole: b"packCount",
         CreatedTextRole: b"createdText",
         IsActiveRole: b"isActive",
         ColorTagRole: b"colorTag",
@@ -123,6 +131,8 @@ class ProfileListModel(QAbstractListModel):
             return self._manager._playtime.last_played(profile.id)
         if role == self.IsRunningRole:
             return profile.id == self._manager.running_instance_id
+        if role == self.PackCountRole:
+            return self._manager.instance_pack_count(profile.id)
         if role in (self.ModCountRole, self.EnabledCountRole):
             total, enabled = self._manager.instance_mod_counts(profile.id)
             return total if role == self.ModCountRole else enabled
@@ -207,6 +217,9 @@ class InstanceBrowserModel(QSortFilterProxyModel):
         index = source.index(source_row, 0, source_parent)
         mode = self.filter_mode
         get = source.data
+        manager = getattr(source, "_manager", None)
+        if getattr(manager, "_default_hidden", False) and get(index, source.IsDefaultRole):
+            return False
         if mode == "favorites":
             return bool(get(index, source.FavoriteRole))
         if mode == "played":
@@ -255,9 +268,13 @@ class ProfileManager(QObject):
 
     instancesChanged = Signal()
     activeInstanceChanged = Signal()
+    activeCountsChanged = Signal()
+    defaultHiddenChanged = Signal()
     runningInstanceChanged = Signal()
     dataWipeStarted = Signal(str)
     dataWipeFinished = Signal(str, str)   # instance name, error ("" = ok)
+    firstStartFinished = Signal(str, bool)  # instance id, launched
+    buildingIdsChanged = Signal()
     instanceBuilt = Signal(str, str)   # instance_id, summary
     instanceLaunched = Signal(str)     # instance_id
     instanceCreated = Signal(str)      # instance_id
@@ -280,8 +297,14 @@ class ProfileManager(QObject):
 
         self._game.runningChanged.connect(self._refresh_running)
         mods.countsChanged.connect(self._model.touch_all)
+        self.activeInstanceChanged.connect(self.activeCountsChanged)
+        mods.countsChanged.connect(self.activeCountsChanged)
+        self._model.dataChanged.connect(lambda *_: self.activeCountsChanged.emit())
+        self._model.modelReset.connect(self.activeCountsChanged)
         self.instanceBuilt.connect(self._on_instance_built)
         self.dataWipeFinished.connect(self._on_data_wipe_finished)
+        self.firstStartFinished.connect(self._on_launch_finished)
+        self._building_ids: set[str] = set()  # instancje z trwającym budowaniem Mods
 
         # Initial registry/profile scan can touch a user-selected directory.
         # Defer it until the Qt event loop is alive so a slow filesystem never
@@ -307,13 +330,20 @@ class ProfileManager(QObject):
         self._instances = inst.load_instances()
         stored = fs.read_json(fs.profiles_path(), {}) or {}
         active = stored.get("activeId") if isinstance(stored, dict) else None
+        self._default_hidden = bool(stored.get("hideDefault")) if isinstance(stored, dict) else False
         if not inst.find_instance(self._instances, str(active or "")):
             default = inst.default_instance(self._instances)
             active = default.instance_id if default else inst.DEFAULT_INSTANCE_ID
+        current = inst.find_instance(self._instances, str(active))
+        if self._default_hidden and current is not None and current.is_default:
+            active = self._replacement_for_default() or active
         self._active_id = str(active)
         self._model.set_profiles(
             [self._to_profile(i, idx) for idx, i in enumerate(self._instances)], self._active_id)
         self._refresh_running()
+        self._loaded = True
+        # rejestr wczytuje się po starcie: przełącznik w Ustawieniach musi się dowiedzieć
+        self.defaultHiddenChanged.emit()
         self.instancesChanged.emit()
         self.activeInstanceChanged.emit()
 
@@ -348,7 +378,48 @@ class ProfileManager(QObject):
             return datetime.now()
 
     def _persist_active(self) -> None:
-        fs.write_json(fs.profiles_path(), {"schema": self.SCHEMA, "activeId": self._active_id})
+        data = {"schema": self.SCHEMA, "activeId": self._active_id}
+        if getattr(self, "_default_hidden", False):
+            data["hideDefault"] = True
+        fs.write_json(fs.profiles_path(), data)
+
+    # ---------------- ukrywanie instancji "Główna" ---------------- #
+    def _visible_instances(self) -> list:
+        hidden = getattr(self, "_default_hidden", False)
+        return [i for i in self._instances if not (hidden and i.is_default)]
+
+    def _replacement_for_default(self) -> str:
+        others = [i for i in self._instances if not i.is_default]
+        others.sort(key=lambda i: not i.favorite)
+        return others[0].instance_id if others else ""
+
+    @Property(bool, notify=defaultHiddenChanged)
+    def defaultHidden(self) -> bool:
+        return getattr(self, "_default_hidden", False)
+
+    @Slot(bool)
+    def setDefaultHidden(self, hidden: bool) -> None:
+        """Instancji ze Steama nie da się usunąć, ale można ją schować wszędzie."""
+        if hidden == self.defaultHidden:
+            return
+        current = self._instance(self._active_id)
+        if hidden:
+            replacement = self._replacement_for_default()
+            if not replacement:
+                self._bus.toastKey("toast.instances.cannotHideOnly", {}, "warning")
+                return
+            if current is not None and current.is_default:
+                if self._game.isRunning or self._launch_in_progress:
+                    self._bus.toastKey("toast.instances.cannotSwitchRunning", {}, "warning")
+                    return
+                self._active_id = replacement
+                self._model.refresh_active(replacement)
+        self._default_hidden = hidden
+        self._persist_active()
+        self._browser_model.invalidate()
+        self.defaultHiddenChanged.emit()
+        self.instancesChanged.emit()
+        self.activeInstanceChanged.emit()
 
     def _instance(self, instance_id: str) -> inst.Instance | None:
         return inst.find_instance(self._instances, instance_id)
@@ -358,6 +429,20 @@ class ProfileManager(QObject):
         entries = self._mods.all_mods()
         state = library.load_activation_state()
         return len(entries), len(state.enabled_for_instance(instance_id))
+
+    def instance_pack_count(self, instance_id: str) -> int:
+        """Foldery w Mods instancji, których nie zbudował launcher."""
+        instance = self._instance(instance_id)
+        mods_dir = instance.mods_dir if instance else None
+        if mods_dir is None or not mods_dir.is_dir():
+            return 0
+        built = managed_entry_names(mods_dir)
+        try:
+            return sum(1 for child in mods_dir.iterdir()
+                       if child.is_dir() and not child.is_symlink()
+                       and not child.name.startswith(".") and child.name not in built)
+        except OSError:
+            return 0
 
     def flags_summary(self, instance_id: str) -> list[str]:
         instance = self._instance(instance_id)
@@ -384,11 +469,41 @@ class ProfileManager(QObject):
 
     @Property(int, notify=runningInstanceChanged)
     def playedInstancesCount(self) -> int:
-        return sum(1 for i in self._instances if self._playtime.seconds(i.instance_id) > 0)
+        return sum(1 for i in self._visible_instances() if self._playtime.seconds(i.instance_id) > 0)
+
+    @Property(bool, notify=instancesChanged)
+    def noInstances(self) -> bool:
+        """True dopiero po wczytaniu rejestru, gdy nie ma czego pokazać."""
+        return bool(getattr(self, "_loaded", False)) and not self._visible_instances()
+
+    @Property(int, notify=instancesChanged)
+    def visibleCount(self) -> int:
+        return len(self._visible_instances())
 
     @Property(int, notify=instancesChanged)
     def count(self) -> int:
         return len(self._model.profiles)
+
+    @Property("QVariantMap", notify=activeCountsChanged)
+    def activeModCounts(self):
+        """Mody aktywnej instancji: z paczki i dodane z Biblioteki."""
+        instance_id = getattr(self, "_active_id", "")
+        if not instance_id:
+            return {"pack": 0, "library": 0}
+        return {"pack": self.instance_pack_count(instance_id),
+                "library": self.instance_mod_counts(instance_id)[1]}
+
+    @Property("QVariantMap", notify=activeCountsChanged)
+    def activeGameInfo(self):
+        """Wersja gry aktywnej instancji; branch "" = instalacja ze Steama."""
+        instance = self._instance(getattr(self, "_active_id", ""))
+        branch = str(instance.game_branch or "") if instance else ""
+        if not branch:
+            return {"branch": "", "version": "", "downloaded": False}
+        folder = game_versions.versions_root() / branch
+        return {"branch": branch,
+                "version": game_versions.game_version_from_files(folder) or branch,
+                "downloaded": (folder / "7DaysToDie.exe").is_file()}
 
     @Property(str, notify=activeInstanceChanged)
     def activeProfileId(self) -> str:
@@ -615,7 +730,7 @@ class ProfileManager(QObject):
     @Slot(str, bool)
     def remove(self, profile_id: str, remove_data: bool = False) -> None:
         instance = self._instance(profile_id)
-        if instance is None:
+        if instance is None or self._blocked_by_build(profile_id):
             return
         if instance.favorite:
             self._bus.toastKey("toast.instances.favoriteDeleteBlocked", {"name": instance.name}, "warning")
@@ -632,6 +747,8 @@ class ProfileManager(QObject):
         if self._active_id == profile_id:
             default = inst.default_instance(self._instances)
             self._active_id = default.instance_id if default else inst.DEFAULT_INSTANCE_ID
+            if self.defaultHidden:      # ukryta "Główna" nie może zostać aktywna
+                self._active_id = self._replacement_for_default() or self._active_id
         self._save_registry()
         self._model.set_profiles(
             [self._to_profile(i, idx) for idx, i in enumerate(self._instances)], self._active_id)
@@ -640,23 +757,33 @@ class ProfileManager(QObject):
         self.instanceRemoved.emit(profile_id)
         self._bus.toastKey("toast.instances.deleted", {"name": instance.name}, "info")
 
-        if remove_data and instance.data_path is not None:
-            # zgoda uzytkownika na kasowanie folderu danych - w watku (bywa
-            # duzy); bledy tylko w toaście, rejestru nie cofamy
-            data_path = instance.data_path
+        # Prefiksy Proton (ustawienia gry) nie przydadzą się żadnej innej
+        # instancji, więc znikają zawsze; folder danych tylko za zgodą.
+        data_path = instance.data_path if remove_data else None
 
-            def wipe_worker() -> None:
+        def wipe_worker() -> None:
+            errors = []
+            try:
+                inst.remove_instance_compat(instance.instance_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("Instance prefix wipe failed")
+                errors.append(str(exc))
+            if data_path is not None:
                 try:
                     from backend.fileops import remove_tree_with_progress
                     remove_tree_with_progress(data_path)
                 except Exception as exc:  # noqa: BLE001
                     logger.exception("Instance data wipe failed")
-                    self.dataWipeFinished.emit(instance.name, f"error:{exc}")
-                    return
+                    errors.append(str(exc))
+            if errors:
+                self.dataWipeFinished.emit(instance.name, "error:" + "; ".join(errors))
+            elif data_path is not None:
                 self.dataWipeFinished.emit(instance.name, "")
 
+        # w wątku (bywa duży); błędy tylko w toaście, rejestru nie cofamy
+        if data_path is not None:
             self.dataWipeStarted.emit(instance.name)
-            threading.Thread(target=wipe_worker, daemon=True).start()
+        threading.Thread(target=wipe_worker, daemon=True).start()
 
     def _on_data_wipe_finished(self, name: str, error: str) -> None:
         if error:
@@ -803,6 +930,12 @@ class ProfileManager(QObject):
             })
         return options
 
+    @Property("QVariantList", notify=instancesChanged)
+    def dataInstanceOptions(self) -> list:
+        """Reaktywna wersja instanceOptions(): instancje wczytują się chwilę
+        po starcie, a QML nie odświeża wyniku zwykłego wywołania metody."""
+        return self.instanceOptions()
+
     @Slot(result="QVariantList")
     def allInstanceOptions(self) -> list:
         """Wszystkie instancje (także domyślną) - opcje selektora aktywnej
@@ -812,7 +945,7 @@ class ProfileManager(QObject):
                 "value": i.instance_id,
                 "label": i18n_message("instances.defaultName") if i.is_default else i.name,
             }
-            for i in self._instances
+            for i in self._visible_instances()
         ]
 
     @Slot(result="QVariantList")
@@ -825,15 +958,20 @@ class ProfileManager(QObject):
                 "description": i.description,
                 "gameBranch": i.game_branch,
             }
-            for i in self._instances
+            for i in self._visible_instances()
         ]
 
     @Property("QVariantList", notify=instancesChanged)
     def activeInstanceOptions(self) -> list:
         """Reaktywna wersja allInstanceOptions() - QML nie śledzi zwykłych
         wywołań metod, więc selektor na Pulpicie binduje się do property
-        (odświeża się po dodaniu/usunięciu/edycji instancji)."""
-        return self.allInstanceOptions()
+        (odświeża się po dodaniu/usunięciu/edycji instancji).
+
+        Ulubione są zawsze na górze i mają gwiazdkę; sortowanie stabilne."""
+        favorites = {i.instance_id for i in self._instances if i.favorite}
+        options = [{**o, "icon": "star-filled"} if o["value"] in favorites else o
+                   for o in self.allInstanceOptions()]
+        return sorted(options, key=lambda o: o["value"] not in favorites)
 
     @Slot(str, result="QVariantList")
     def instanceModStates(self, instance_id: str) -> list:
@@ -849,15 +987,29 @@ class ProfileManager(QObject):
             return []
         state = library.load_activation_state()
         entries_by_folder = {e.folder_name: e for e in library.load_library_entries()}
+        favorites = mod_favorites.load()
+
+        def origin(entry) -> str:
+            return "discover" if entry is not None and entry.source.startswith("web:") else "manual"
+
         out: list[dict] = []
         seen_ids: set[str] = set()   # library_id modów już widocznych w folderze
 
         mods_dir = instance.mods_dir
         if mods_dir is not None and mods_dir.is_dir():
+            built = managed_entry_names(mods_dir)  # co sam launcher tam zbudował
             for child in sorted(mods_dir.iterdir(), key=lambda p: p.name.lower()):
                 if not child.is_dir() or child.name.startswith("."):
                     continue
                 entry = entries_by_folder.get(child.name)
+                if entry is not None:
+                    # Zwykły folder o tej samej nazwie co mod z Biblioteki to
+                    # zawartość paczki, nie mod dodany przez użytkownika: nie
+                    # oferujemy go też w Bibliotece (włączenie by go nadpisało).
+                    if not (child.is_symlink() or child.name in built
+                            or state.is_enabled_for(entry.library_id, instance_id)):
+                        seen_ids.add(entry.library_id)
+                        entry = None
                 info: dict = {}
                 modinfo = find_modinfo(child)
                 if modinfo is not None:
@@ -874,6 +1026,8 @@ class ProfileManager(QObject):
                         "enabled": state.is_enabled_for(entry.library_id, instance_id),
                         "inFolder": True,
                         "managed": True,
+                        "favorite": entry.library_id in favorites,
+                        "origin": origin(entry),
                         "source": i18n_message("instances.mod.source.library"),
                         "description": info.get("description") or entry.description,
                         "thumbUrl": self._mods.thumbnail_url(entry.library_id),
@@ -911,12 +1065,18 @@ class ProfileManager(QObject):
                 "enabled": state.is_enabled_for(m.id, instance_id),
                 "inFolder": False,
                 "managed": True,
+                "favorite": m.id in favorites,
+                "origin": origin(entry),
                 "source": i18n_message("instances.mod.source.library"),
                 "description": description,
                 "thumbUrl": self._mods.thumbnail_url(m.id),
                 "dependencies": self._mods._dependency_records(m.id, instance_id),
             })
         return out
+
+    @Slot(str)
+    def toggleModFavorite(self, library_id: str) -> None:
+        self._mods.toggleFavorite(library_id)
 
     @Slot(str, bool)
     def _instance_version_group(self, instance) -> str:
@@ -1010,10 +1170,28 @@ class ProfileManager(QObject):
     def openDataFolder(self, instance_id: str) -> None:
         """Otwiera katalog danych instancji w menedżerze plików."""
         instance = self._instance(instance_id)
-        if instance is None or instance.is_default:
+        if instance is None:
             return
-        fs.ensure_dir(instance.data_path)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(instance.data_path)))
+        if instance.is_default:
+            folder = self._steam_data_folder()
+            if folder is None:
+                self._bus.toastKey("toast.instances.noSteamFolder", {}, "warning")
+                return
+        else:
+            folder = instance.data_path
+            fs.ensure_dir(folder)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def _steam_data_folder(self) -> Path | None:
+        """Dane gry uruchamianej przez Steam (zapisy, Mods, Presets) leżą
+        w jej prefiksie; przed pierwszym startem zostaje katalog gry."""
+        for root in game_process._steam_library_roots():
+            folder = (root / "steamapps" / "compatdata" / game_process.STEAM_APP_ID / "pfx" /
+                      "drive_c" / "users" / "steamuser" / "AppData" / "Roaming" / "7DaysToDie")
+            if folder.is_dir():
+                return folder
+        game_dir = self._game.gameDir
+        return Path(game_dir) if game_dir and Path(game_dir).is_dir() else None
 
     @staticmethod
     def _downloaded_game_version_available(branch: str) -> bool:
@@ -1023,7 +1201,7 @@ class ProfileManager(QObject):
     @Slot(str)
     def launchInstance(self, profile_id: str) -> None:
         instance = self._instance(profile_id)
-        if instance is None:
+        if instance is None or self._blocked_by_build(profile_id):
             return
         if self._game.isRunning:
             self._bus.toastKey("toast.instances.launchBlockedRunning", {}, "warning")
@@ -1052,21 +1230,54 @@ class ProfileManager(QObject):
                     [self._to_profile(i, idx) for idx, i in enumerate(self._instances)], self._active_id)
 
         launch_target = instance.game_branch or "Steam"
-        self._bus.toastKey("toast.instances.launching", {"name": instance.name, "target": launch_target}, "info")
-        if inst.launch_instance_via_steam(instance):
-            if self._active_id != instance.instance_id:
-                self._active_id = instance.instance_id
-                self._persist_active()
-                self._model.refresh_active(instance.instance_id)
-                self.activeInstanceChanged.emit()
+        first_start = game_process.pending_first_start(
+            instance.game_branch,
+            proton_path=instance.proton_path,
+            executable=instance.executable,
+            instance_id="" if instance.is_default else instance.instance_id,
+        )
+        if not first_start:
+            self._bus.toastKey("toast.instances.launching", {"name": instance.name, "target": launch_target}, "info")
+            self._on_launch_finished(instance.instance_id, inst.launch_instance_via_steam(instance))
+            return
+
+        # Pierwszy start tworzy prefiks i wpisuje ustawienia - poza wątkiem
+        # GUI; guard blokuje w tym czasie kolejne kliknięcia "Uruchom".
+        self._bus.toastKey("toast.instances.preparingFirstStart", {"name": instance.name}, "info")
+        self._launch_in_progress = True
+        self.launchInProgressChanged.emit()
+
+        def worker() -> None:
+            try:
+                ok = inst.launch_instance_via_steam(instance)
+            except Exception:  # noqa: BLE001
+                logger.exception("First start of an instance failed")
+                ok = False
+            self.firstStartFinished.emit(instance.instance_id, ok)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    @Slot(str, bool)
+    def _on_launch_finished(self, instance_id: str, ok: bool) -> None:
+        warning = game_process.consume_launch_warning()
+        if warning:
+            self._bus.toastKey("toast.instances.gameDefaultsFailed", {"error": warning}, "warning")
+        if not ok:
+            self._clear_launch_guard()
+            self._bus.toastKey("toast.instances.launchFailed", {}, "error")
+            return
+        if self._active_id != instance_id:
+            self._active_id = instance_id
+            self._persist_active()
+            self._model.refresh_active(instance_id)
+            self.activeInstanceChanged.emit()
+        if not self._launch_in_progress:
             self._launch_in_progress = True
             self.launchInProgressChanged.emit()
-            self.instanceLaunched.emit(instance.instance_id)
-            # GameDetector odpytywany jest co kilka sekund. Guard zamyka
-            # krótkie okno wyścigu między Steam a pierwszym wykryciem procesu.
-            QTimer.singleShot(8000, self._clear_launch_guard)
-        else:
-            self._bus.toastKey("toast.instances.launchFailed", {}, "error")
+        self.instanceLaunched.emit(instance_id)
+        # GameDetector odpytywany jest co kilka sekund. Guard zamyka
+        # krótkie okno wyścigu między Steam a pierwszym wykryciem procesu.
+        QTimer.singleShot(8000, self._clear_launch_guard)
 
     @Slot()
     def _clear_launch_guard(self) -> None:
@@ -1077,10 +1288,26 @@ class ProfileManager(QObject):
 
     @Slot()
     def launchActive(self) -> None:
+        if self.noInstances:       # nie uruchamiamy po cichu ukrytej "Głównej"
+            self._bus.toastKey("toast.instances.noneToLaunch", {}, "warning")
+            return
         self.launchInstance(self._active_id)
+
+    @Property("QStringList", notify=buildingIdsChanged)
+    def buildingIds(self):
+        return sorted(self._building_ids)
+
+    def _blocked_by_build(self, profile_id: str) -> bool:
+        """Dopóki powstaje folder Mods, instancji nie wolno ruszać."""
+        if profile_id not in self._building_ids:
+            return False
+        self._bus.toastKey("instances.profile.building", {}, "warning")
+        return True
 
     @Slot(str)
     def buildModsFor(self, profile_id: str) -> None:
+        if profile_id in self._building_ids:
+            return
         instance = self._instance(profile_id)
         if instance is None:
             return
@@ -1101,9 +1328,13 @@ class ProfileManager(QObject):
                 logger.exception("build_mods_for_instance failed")
                 self.instanceBuilt.emit(instance.instance_id, f"error:{exc}")
 
+        self._building_ids.add(instance.instance_id)
+        self.buildingIdsChanged.emit()
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_instance_built(self, instance_id: str, summary: str) -> None:
+        self._building_ids.discard(instance_id)
+        self.buildingIdsChanged.emit()
         instance = self._instance(instance_id)
         name = instance.name if instance else instance_id
         if summary.startswith("error:"):

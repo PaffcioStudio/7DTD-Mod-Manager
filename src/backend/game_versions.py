@@ -38,6 +38,9 @@ from pathlib import Path
 import requests
 from PySide6.QtCore import Property, QObject, QThread, QTimer, Qt, Signal, Slot
 
+from backend.fileops import ensure_free_space
+from backend.fileops import tree_size
+from backend.fileops import OperationCancelled
 from services import filesystem_service as fs
 from services.i18n_message import message as i18n_message
 from services import install_log
@@ -499,9 +502,96 @@ def save_versions(versions: list[dict]) -> None:
         raise OSError("Nie udało się zapisać rejestru wersji gry.")
 
 
+def installed_manifest(folder: Path) -> str:
+    """Numer manifestu depot gry zapisany przez DepotDownloader obok plików."""
+    try:
+        files = sorted((folder / ".DepotDownloader").glob(f"{DEPOT_ID}_*.manifest"),
+                       key=lambda p: p.stat().st_mtime)
+    except OSError:
+        return ""
+    return files[-1].stem.split("_", 1)[1] if files else ""
+
+
+_IDENTITY_VERSION = re.compile(r'<Identity\b[^>]*?\bVersion="(\d+)\.(\d+)\.(\d+)\.\d+"')
+
+
+def parse_identity_version(text: str) -> str:
+    """Numer gry z MicrosoftGame.Config: "1.340.9.0" -> "3.4.0 (b9)",
+    "1.206.14.0" -> "2.6 (b14)", "0.2102.37.0" -> "Alpha 21.2 (b37)"."""
+    match = _IDENTITY_VERSION.search(text)
+    if not match:
+        return ""
+    era, packed, build = int(match[1]), int(match[2]), int(match[3])
+    major, rest = packed // 100, packed % 100
+    if era == 0:
+        name = f"Alpha {major}.{rest}"
+    else:
+        name = f"{major}.{rest}" if rest < 10 else f"{major}.{rest // 10}.{rest % 10}"
+    return f"{name} (b{build})"
+
+
+def game_version_from_files(folder: Path) -> str:
+    """Wersja kopii na dysku - z plików gry, więc nie trzeba jej pamiętać."""
+    try:
+        text = (folder / "MicrosoftGame.Config").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return parse_identity_version(text)
+
+
+def steam_version_names(branches: dict) -> dict[str, str]:
+    """branch -> numer wersji wg Steama. Gałęzie bez opisu (public) dziedziczą
+    go od gałęzi z tym samym buildid, np. public = "3.4.0" od v3.4.0."""
+    named = {}
+    for info in branches.values():
+        if isinstance(info, dict):
+            match = re.match(r"(Version|Alpha) ([\d.]+)", str(info.get("description", "")))
+            if match:
+                named[str(info.get("buildid", ""))] = (
+                    f"Alpha {match[2]}" if match[1] == "Alpha" else match[2])
+    return {name: named[str(info.get("buildid", ""))] for name, info in branches.items()
+            if isinstance(info, dict) and str(info.get("buildid", "")) in named}
+
+
+def update_available(record: dict, available: list[dict]) -> bool:
+    """Czy Steam ma dla tej gałęzi nowszą kompilację niż kopia na dysku.
+
+    Nie dotyczy importów ani wydań historycznych (są przypięte do manifestu).
+    Gdy którejkolwiek strony nie znamy, nie zgłaszamy niczego."""
+    branch = str(record.get("branch", ""))
+    if not branch or record.get("origin") == "imported" or branch in RELEASE_BY_BRANCH:
+        return False
+    remote = next((str(i.get("manifest") or "") for i in available
+                   if i.get("branch") == branch), "")
+    folder = versions_root() / branch
+    if not remote or folder.is_symlink():
+        return False
+    local = installed_manifest(folder)
+    return bool(local) and local != remote
+
+
 def reinstall_stage(branch: str) -> Path:
     """Osobny staging, aby działająca gra pozostała nietknięta."""
     return versions_root() / f".{branch}.reinstall"
+
+
+def seed_update_stage(installed: Path, staging: Path, cancel=None) -> None:
+    """Kopiuje obecną wersję do stagingu, żeby DepotDownloader dociągnął tylko
+    różnice. Kopia, nie dowiązania: pliki są potem zmieniane w miejscu."""
+    if staging.is_symlink():
+        raise GameVersionsError("Nie można użyć dowiązania jako folderu roboczego.")
+    if staging.exists():
+        shutil.rmtree(staging)
+    ensure_free_space(staging.parent, tree_size(installed))
+
+    def copy(source, destination):
+        if cancel is not None and cancel.is_set():
+            raise OperationCancelled("cancelled")
+        return shutil.copy2(source, destination)
+
+    # .DepotDownloader/staging to resztki po poprzednim pobraniu
+    shutil.copytree(installed, staging, symlinks=True, copy_function=copy,
+                    ignore=lambda folder, names: ["staging"] if Path(folder).name == ".DepotDownloader" else [])
 
 
 def _replace_version_after_download(branch: str, staging: Path, target: Path) -> None:
@@ -714,6 +804,7 @@ class GameVersionsManager(QObject):
         self._flush_pending = False
         self._progress_dirty = False
         self._status_dirty = False
+        self._update_queue: list[str] = []
         self._uiCall.connect(self._run_ui_call, Qt.ConnectionType.QueuedConnection)
         # Do not scan /proc while constructing the backend during application
         # startup. Stale DepotDownloader processes are cleaned immediately
@@ -727,19 +818,69 @@ class GameVersionsManager(QObject):
         for item in self._versions:
             entry = dict(item)
             entry["installed"] = self.is_installed(str(item.get("branch", "")))
+            entry["game_version"] = (game_version_from_files(versions_root() / str(item.get("branch", "")))
+                                     if entry["installed"] else "")
+            entry["update_available"] = entry["installed"] and update_available(item, self._available)
             entries.append(entry)
         return sorted(entries, key=lambda v: branch_sort_key(v["branch"]), reverse=True)
 
+    @Property("QStringList", notify=changed)
+    def outdatedBranches(self):
+        return [v["branch"] for v in self.versions if v["update_available"]]
+
     @Property("QVariantList", notify=changed)
     def branchChoices(self):
-        choices = {v["branch"]: v for v in self._available + self._versions if v.get("branch")}
+        choices = {v["branch"]: v for v in self._available + self.versions if v.get("branch")}
         return sorted(choices.values(), key=lambda v: branch_sort_key(v["branch"]), reverse=True)
 
     @Property("QVariantList", notify=changed)
     def available(self):
         return self._available
 
-    @Property("QVariantList", constant=True)
+    datesChanged = Signal()   # zmiana formatu daty w Ustawieniach
+    queueChanged = Signal()
+
+    @Property("QStringList", notify=queueChanged)
+    def updateQueue(self):
+        """Gałęzie czekające na swoją kolej (zawsze pobiera się jedna)."""
+        return list(self._update_queue)
+
+    @Slot(str)
+    def queueUpdate(self, branch: str) -> None:
+        """Aktualizacja od razu albo po zakończeniu bieżącego pobierania."""
+        if not branch:
+            return
+        if not self._busy and not self._update_queue:
+            self.reinstall(branch)
+        elif branch != self._download_branch and branch not in self._update_queue:
+            self._update_queue.append(branch)
+            self.queueChanged.emit()
+
+    @Slot(str)
+    def removeFromQueue(self, branch: str) -> None:
+        if branch in self._update_queue:
+            self._update_queue.remove(branch)
+            self.queueChanged.emit()
+
+    def _after_download(self, outcome: str) -> None:
+        """Po zakończeniu pobierania rusza następne z kolejki. Po błędzie
+        kolejka jest czyszczona (logowanie czy brak miejsca zabiłyby każde
+        następne tak samo); pauza ją zachowuje."""
+        if outcome == "paused" or not self._update_queue:
+            return
+        if outcome == "failed":
+            self._update_queue.clear()
+            self.queueChanged.emit()
+            return
+        if self._busy:
+            return
+        while self._update_queue:
+            branch = self._update_queue.pop(0)
+            self.queueChanged.emit()
+            if self.reinstall(branch):
+                return
+
+    @Property("QVariantList", notify=datesChanged)
     def historicalReleases(self):
         return release_options()
 
@@ -1701,6 +1842,7 @@ class GameVersionsManager(QObject):
                 manifests = data.get(APP_ID, {}).get("depots", {}) \
                     .get(DEPOT_ID, {}).get("manifests", {})
                 items = []
+                version_names = steam_version_names(branches)
                 for name, info in branches.items():
                     if not isinstance(info, dict):
                         continue
@@ -1709,6 +1851,8 @@ class GameVersionsManager(QObject):
                         "branch": name,
                         "buildid": str(info.get("buildid", "")),
                         "size_bytes": int(manifest.get("size", 0) or 0),
+                        "manifest": str(manifest.get("gid", "")),
+                        "version_name": version_names.get(name, ""),
                     })
                 # Release families and numeric versions, newest first.
                 items.sort(key=lambda i: branch_sort_key(i["branch"]), reverse=True)
@@ -1779,11 +1923,16 @@ class GameVersionsManager(QObject):
         # sierota i dalej trzymać pliki. Przed nowym pobraniem nie zostawiamy
         # żadnego starego procesu należącego do tego managera.
         self._cleanup_stale_depot_processes()
+        # aktualizacja (nie naprawa) zaczyna od kopii obecnej wersji
+        delta = bool(reinstall and record and update_available(record, self._available)
+                     and installed_manifest(installed_target))
         fs.ensure_dir(target)
         username = self._steam_username.strip()
         use_qr = not has_saved_session(username)
         legacy = RELEASE_BY_BRANCH.get(branch)
         cmd = build_download_command(binary, branch, target, username, use_qr)
+        if delta:
+            cmd.append("-validate")   # sprawdza też, czy kopiowane pliki są całe
 
         total_bytes = 0
         for item in self._available:
@@ -1805,13 +1954,26 @@ class GameVersionsManager(QObject):
         self._cancel.clear()
         self._pause_requested.clear()
         self._emit(self.changed)
-        self._emit(self.gameDownloadStarted, branch, total_bytes)
+        # przy różnicach rozmiar całej gry wprowadzałby w błąd
+        self._emit(self.gameDownloadStarted, branch, 0 if delta else total_bytes)
 
         def worker():
+            outcome = "failed"
             try:
+                if delta:
+                    self._set_status(self._i18n_status("gameVersions.status.preparingDelta", {"branch": branch}))
+                    try:
+                        seed_update_stage(installed_target, target, self._cancel)
+                    except OperationCancelled:
+                        outcome = "cancelled"
+                        self._emit(self.gameDownloadFinished, branch, "cancelled", "")
+                        return False
+                    self._set_status(self._i18n_status("gameVersions.status.downloadingDelta", {"branch": branch}))
                 error = self._run_depot(cmd, branch, self._i18n_status("gameVersions.status.downloadFinished", {"branch": branch}))
                 paused = self._pause_requested.is_set()
                 cancelled = self._cancel.is_set() and not paused
+                if paused or cancelled:
+                    outcome = "paused" if paused else "cancelled"
                 if paused:
                     self._emit(self.gameDownloadFinished, branch, "paused", "")
                     return False
@@ -1842,6 +2004,7 @@ class GameVersionsManager(QObject):
                 })
                 save_versions(versions)
                 self._versions = versions
+                outcome = "completed"
                 self._emit(self.changed)
                 self._emit(self.gameDownloadFinished, 
                     branch, "completed", self._i18n_status("gameVersions.status.downloadFinished", {"branch": branch}))
@@ -1857,6 +2020,7 @@ class GameVersionsManager(QObject):
                     if self._worker_thread is threading.current_thread():
                         self._worker_thread = None
                 self._emit(self.changed)
+                self._uiCall.emit(lambda: self._after_download(outcome))
 
         self._worker_thread = threading.Thread(target=worker, daemon=True, name=f"DepotDownload-{branch}")
         self._worker_thread.start()

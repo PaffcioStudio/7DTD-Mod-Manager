@@ -12,6 +12,7 @@ from pathlib import Path
 import requests
 from PySide6.QtCore import QObject, Property, Signal, Slot
 
+from services.markdown_text import plain_summary
 from backend.nuxtdata import build_all, extract_payload
 from backend.scraper_client import BASE_URL, USER_AGENT
 from backend.undead_legacy import fetch_latest_release
@@ -128,10 +129,11 @@ def parse_catalog(html: str, category: str = "", version: str = "") -> dict:
         thumbnail = (mod.get("thumbnail") or {}).get("url", "")
         entries.append({
             "slug": slug, "title": mod.get("title") or slug,
-            "summary": mod.get("summary") or "",
+            "summary": plain_summary(mod.get("summary") or ""),
             "author": author.get("display_name") or author.get("username") or i18n_message("common.unknown"),
             "thumbnail": thumbnail if thumbnail.startswith("https://") else "",
             "category": ", ".join(c.get("name", "") for c in categories),
+            "categorySlugs": [c.get("slug") for c in categories if c.get("slug")],
             "versions": ", ".join(v.get("name", "") for v in versions),
             "game_version": game_version,
             "version": mod.get("current_version") or "",
@@ -181,12 +183,43 @@ def fetch_catalog(query="", category="", version="", page=1, refresh=False,
     return dict(result, offline=False)
 
 
+# tryb "tylko wybrany rodzaj": ile stron serwisu składa się na jedną naszą
+EXCLUSIVE_SPAN = 5
+
+
+def fetch_exclusive(query="", category="", version="", page=1, refresh=False,
+                    created_after="", include_adult=False, sort_filter=""):
+    """Mody, których JEDYNĄ kategorią jest wybrana.
+
+    Serwis nie ma takiego filtra, więc przeglądamy kilka jego stron naraz."""
+    first = (max(1, page) - 1) * EXCLUSIVE_SPAN + 1
+    items, result, offline = [], None, False
+    for number in range(first, first + EXCLUSIVE_SPAN):
+        args = (query, category, version, number, refresh, created_after, include_adult, sort_filter)
+        current = fetch_catalog(*args)
+        if any("categorySlugs" not in i for i in current["items"]):
+            current = fetch_catalog(*args[:4], True, *args[5:])  # stary wpis w cache
+        result = result or current
+        offline = offline or current["offline"]
+        items.extend(i for i in current["items"]
+                     if i.get("categorySlugs") == [category]
+                     and i["slug"] not in {x["slug"] for x in items})
+        if number >= current["pages"]:
+            break
+    pages = max(1, -(-result["pages"] // EXCLUSIVE_SPAN))
+    return dict(result, items=items, total=len(items), page=max(1, page),
+                pages=pages, offline=offline)
+
+
 class DiscoverManager(QObject):
     changed = Signal()
     ready = Signal(int, object, str)
 
+    onlyCategoryChanged = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._only_category = False
         self._items = []
         self._categories = [{"value": "", "label": ""}]
         self._versions = [{"value": "", "label": ""}]
@@ -269,14 +302,27 @@ class DiscoverManager(QObject):
         if self._thread is None:
             self._start_pending()
 
+    @Property(bool, notify=onlyCategoryChanged)
+    def onlyCategory(self) -> bool:
+        return self._only_category
+
+    @onlyCategory.setter
+    def onlyCategory(self, value: bool) -> None:
+        if bool(value) != self._only_category:
+            self._only_category = bool(value)
+            self.onlyCategoryChanged.emit()
+
     def _start_pending(self):
         generation, request = self._pending
         self._pending = None
         provider = self._provider
+        exclusive = self._only_category and bool(request[1])
         def worker():
             try:
                 if provider == "local":
                     self.ready.emit(generation, fetch_local_catalog(request[0], refresh=request[4]), "")
+                elif exclusive:
+                    self.ready.emit(generation, fetch_exclusive(*request), "")
                 else:
                     self.ready.emit(generation, fetch_catalog(*request), "")
             except Exception as exc:

@@ -81,14 +81,22 @@ PageShell {
         ]
     }
 
-    Component.onCompleted: refreshI18nOptions()
+    Component.onCompleted: {
+        refreshI18nOptions()
+        if (!reorderingEnabled && Mods.sortMode === "custom")
+            Mods.sortMode = "name"
+    }
 
     Connections {
         target: I18n
         function onLanguageChanged() { modsPage.refreshI18nOptions() }
     }
 
-    readonly property bool dndEnabled: Mods.sortMode === "custom"
+    // Ręczne układanie modów jest wyłączone: nie zmieniało kolejności
+    // ładowania w grze (ta wynika z nazw folderów). Kod zostaje na wypadek,
+    // gdyby launcher zaczął nadawać folderom przedrostki - wystarczy włączyć.
+    readonly property bool reorderingEnabled: false
+    readonly property bool dndEnabled: reorderingEnabled && Mods.sortMode === "custom"
 
     // ------------------------------------------------------------------ #
     // layout
@@ -115,7 +123,18 @@ PageShell {
                 onPicked: (value) => Mods.sourceFilter = value
             }
 
-            Item { Layout.fillWidth: true }
+            // czym jest ta lista, a czym folder Mods gry ze Steama
+            Text {
+                Layout.fillWidth: true
+                Layout.leftMargin: 8
+                text: I18n.t("mods.libraryHint")
+                color: Theme.textMuted
+                font.pixelSize: Typography.caption
+                font.family: Theme.fontFamily
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
 
             SecondaryButton {
                 text: I18n.t("mods.refresh")
@@ -123,6 +142,12 @@ PageShell {
                 onClicked: Mods.rescanGameMods()
             }
 
+            SecondaryButton {
+                text: I18n.t("mods.retryIcons")
+                icon: "image"
+                disabled: Mods.thumbStatus !== ""
+                onClicked: Mods.retryThumbnails()
+            }
             SecondaryButton {
                 text: I18n.t("mods.importFolder")
                 icon: "folder"
@@ -166,7 +191,7 @@ PageShell {
             }
 
             DropdownButton {
-                options: modsPage.sortOptions
+                options: modsPage.sortOptions.filter(o => modsPage.reorderingEnabled || o.value !== "custom")
                 value: Mods.sortMode
                 onPicked: (value) => Mods.sortMode = value
             }
@@ -185,7 +210,7 @@ PageShell {
         Item {
             Layout.fillWidth: true
             implicitHeight: 34
-            visible: modsPage.dndEnabled
+            visible: modsPage.dndEnabled || Mods.thumbStatus !== ""
 
             Rectangle {
                 anchors.fill: parent
@@ -391,6 +416,13 @@ PageShell {
                         onDetailsClicked: Bus.openMod(delegateRoot.modId)
                         onToggleRequested: (enabled) => modsPage.requestModToggle(delegateRoot.modId, enabled)
                         onOpenFolderRequested: Mods.openFolder(delegateRoot.modId)
+                        onRestoreRequested: (version) => {
+                            restoreConfirm.modId = delegateRoot.modId
+                            restoreConfirm.ask(
+                                I18n.t("mods.restore.title"),
+                                I18n.format("mods.restore.message", {name: delegateRoot.name, version: version}),
+                                I18n.t("mods.restore.confirm"), false)
+                        }
                         onUninstallRequested: {
                             modsPage.pendingUninstallId = delegateRoot.modId
                             modsPage.pendingUninstallName = delegateRoot.name
@@ -442,6 +474,12 @@ PageShell {
     }
 
     // ---- uninstall confirm --------------------------------------------- #
+    ConfirmModal {
+        id: restoreConfirm
+        property string modId: ""
+        onConfirmed: Mods.restorePreviousVersion(modId)
+    }
+
     ConfirmModal {
         id: uninstallConfirm
         onConfirmed: Mods.uninstallMod(modsPage.pendingUninstallId)

@@ -106,6 +106,11 @@ PageShell {
                 width: parent.width
                 spacing: 8
 
+                GameDefaultsCard {
+                    Layout.fillWidth: true
+                    Layout.bottomMargin: 8
+                }
+
                 Repeater {
                     model: GameProfiles.model
 
@@ -318,17 +323,19 @@ PageShell {
                                 anchors.leftMargin: 12
                                 anchors.rightMargin: 12
                                 spacing: 10
-                                Icon { name: "layers"; size: 16; tint: modelData.enabled ? Theme.accent : Theme.textMuted }
+                                // przed V3 gra nie ma profili: cały wiersz wyszarzony
+                                Icon { name: "layers"; size: 16; tint: modelData.enabled ? Theme.accent : Theme.textMuted; opacity: modelData.supported === true ? 1 : 0.4 }
                                 Text {
                                     text: modelData.name
-                                    color: Theme.text
+                                    color: modelData.supported === true ? Theme.text : Theme.textMuted
+                                    opacity: modelData.supported === true ? 1 : 0.55
                                     font.pixelSize: Typography.small + 0.5
                                     font.family: Theme.fontFamily
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
                                 }
                                 Text {
-                                    visible: modelData.global === true
+                                    visible: modelData.global === true && modelData.supported === true
                                     text: I18n.t("gameProfiles.assignmentGlobal")
                                     color: Theme.accent
                                     font.pixelSize: Typography.micro
@@ -343,8 +350,9 @@ PageShell {
                                     font.family: Theme.fontFamily
                                 }
                                 ToggleSwitch {
-                                    checked: modelData.enabled
+                                    checked: modelData.enabled && modelData.supported === true
                                     enabled: modelData.supported === true
+                                    opacity: modelData.supported === true ? 1 : 0.3
                                     onToggled: (c) => page.setAssignment(modelData.instanceId, c)
                                 }
                             }

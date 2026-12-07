@@ -20,6 +20,14 @@ PageShell {
 
     // responsywna siatka: 1 kolumna przy waskim oknie, 2 przy szerokim
     property string filterMode: "all"
+    // szukanie po nazwie zawęża tylko widok, razem z filtrem i sortowaniem
+    property string nameFilter: ""
+    function nameMatches(name) {
+        const needle = page.nameFilter.trim().toLocaleLowerCase()
+        return needle === "" || String(I18n.resolveMessage(name)).toLocaleLowerCase().indexOf(needle) >= 0
+    }
+    readonly property bool nothingFound: nameFilter.trim() !== ""
+        && !(Profiles.activeInstanceOptions || []).some(o => nameMatches(o.label))
     property string sortMode: "created"
     property bool reverseSort: true
     property string viewMode: "grid"  // grid, list or spotlight
@@ -46,7 +54,7 @@ PageShell {
     // zamknięciu (doklik/fade-out nie trafia w karty pod spodem) - D24.
     // Deklaratywnie: odblokowana na starcie (bez modali), lock na otwarcie,
     // 600 ms grace po zamknięciu.
-    readonly property bool anyModalOpen: editorModal.opened || deleteInstanceModal.opened || logsModal.opened || sandboxModal.opened || sandboxInstancePicker.opened
+    readonly property bool anyModalOpen: editorModal.opened || deleteInstanceModal.opened || logsModal.opened || sandboxModal.opened || sandboxInstancePicker.opened || hideDefaultConfirm.opened
     readonly property bool contentLocked: anyModalOpen || unlockTimer.running
     onAnyModalOpenChanged: if (!anyModalOpen) unlockTimer.restart()
     Timer {
@@ -75,17 +83,18 @@ PageShell {
     property var pendingDependencyIds: []
 
     function loadEditorMods(preserveScroll) {
-        if (editorModal.instanceId !== "") {
-            const oldY = preserveScroll ? editorModsList.contentY : 0
-            editorMods = Profiles.instanceModStates(editorModal.instanceId)
-            if (preserveScroll) {
-                Qt.callLater(function() {
-                    const maxY = Math.max(0, editorModsList.contentHeight - editorModsList.height)
-                    editorModsList.contentY = Math.min(oldY, maxY)
-                })
-            } else {
-                editorModsList.contentY = 0
-            }
+        if (editorModal.instanceId === "")
+            return
+        const offset = editorModsList.contentY - editorModsList.originY
+        editorMods = Profiles.instanceModStates(editorModal.instanceId)
+        // układ musi być policzony PRZED ustawieniem pozycji, inaczej lista
+        // zna zaniżoną wysokość zawartości i przeskakiwała na górę
+        editorModsList.forceLayout()
+        if (preserveScroll) {
+            editorModsList.contentY = editorModsList.originY + offset
+            editorModsList.returnToBounds()
+        } else {
+            editorModsList.positionViewAtBeginning()
         }
     }
 
@@ -145,7 +154,8 @@ PageShell {
     }
 
     function openEditor(instanceId) {
-        editorModFilter = "all"
+        editorModFilter = "instance"
+        page.editorModOrigin = "all"
         editorModsSearch.text = ""
         const d = Profiles.profileDetails(instanceId)
         editorModal.instanceId = instanceId
@@ -170,7 +180,8 @@ PageShell {
     }
 
     function openNew() {
-        editorModFilter = "all"
+        editorModFilter = "instance"
+        page.editorModOrigin = "all"
         editorModsSearch.text = ""
         editorMods = []
         editorModal.instanceId = ""
@@ -254,7 +265,7 @@ PageShell {
                             font.family: Theme.fontFamily
                         }
                         Text {
-                            text: I18n.format("instances.playtime.playedCount", {played: Profiles.playedInstancesCount, total: Profiles.count})
+                            text: I18n.format("instances.playtime.playedCount", {played: Profiles.playedInstancesCount, total: Profiles.visibleCount})
                             color: Theme.textSecondary
                             font.pixelSize: Typography.caption
                             font.family: Theme.fontFamily
@@ -265,6 +276,24 @@ PageShell {
             }
 
             Item { Layout.fillWidth: true }
+
+            Text {
+                visible: page.nothingFound
+                text: I18n.format("instances.searchEmpty", {query: page.nameFilter})
+                textFormat: Text.PlainText
+                color: Theme.warning
+                font.pixelSize: Typography.small
+                font.family: Theme.fontFamily
+                elide: Text.ElideRight
+                Layout.maximumWidth: 260
+            }
+
+            SearchBar {
+                preferredWidth: 260
+                placeholder: I18n.t("instances.searchPlaceholder")
+                searchText: page.nameFilter
+                onSearchEdited: (text) => page.nameFilter = text
+            }
 
             PrimaryButton {
                 Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
@@ -374,6 +403,7 @@ PageShell {
                         required property bool isRunning
                         required property int modCount
                         required property int enabledCount
+                        required property int packCount
                         required property string createdText
                         required property bool isActive
                         required property string colorTag
@@ -383,6 +413,7 @@ PageShell {
                         required property int totalPlaySeconds
                         required property real lastPlayedEpoch
 
+                        visible: page.nameMatches(name)
                         width: widthForColumns()
                         height: page.viewMode === "list" ? 160 : (page.viewMode === "spotlight" ? 260 : 226)
 
@@ -397,6 +428,13 @@ PageShell {
                             isRunning: profileDelegate.isRunning
                             modCount: profileDelegate.modCount
                             enabledCount: profileDelegate.enabledCount
+                            packCount: profileDelegate.packCount
+                            // pytanie z instrukcją, jak to cofnąć
+                            onHideRequested: hideDefaultConfirm.ask(
+                                I18n.t("instances.hideDefault.title"),
+                                I18n.t("instances.hideDefault.message"),
+                                I18n.t("instances.hideDefault.confirm"), false,
+                                Text.StyledText)     // pogrubione miejsca do kliknięcia
                             createdText: profileDelegate.createdText
                             isActive: profileDelegate.isActive
                             colorTag: profileDelegate.colorTag
@@ -419,10 +457,14 @@ PageShell {
                             onRemoveRequested: {
                                 deleteInstanceModal.instanceToDelete = profileDelegate.profileId
                                 deleteInstanceModal.instanceNameToDelete = profileDelegate.name
+                                const values = {name: deleteInstanceModal.escapeHtml(profileDelegate.name),
+                                                folder: deleteInstanceModal.escapeHtml(profileDelegate.dataDir)}
+                                const backedUp = (Modpacks.backedUpIds || []).indexOf(profileDelegate.profileId) >= 0
                                 deleteInstanceModal.ask(
                                     I18n.t("instances.delete.title"),
-                                    I18n.format("instances.delete.message", {name: profileDelegate.name}),
-                                    I18n.t("instances.delete.confirm"), true)
+                                    I18n.format("instances.delete.message", values) + "<br><br>"
+                                        + I18n.t(backedUp ? "instances.delete.hasBackup" : "instances.delete.noBackup"),
+                                    I18n.t("instances.delete.confirm"), true, Text.StyledText)
                             }
                         }
                     }
@@ -485,7 +527,7 @@ PageShell {
     // wybiera się dopiero po utworzeniu instancji - więc karta jest węższa.
     Modal {
         id: editorModal
-        cardWidth: editorModal.isNew ? 620 : 1120
+        cardWidth: 1120
         title: editorModal.instanceId !== "" ? I18n.t("instances.editor.editTitle") : I18n.t("instances.editor.newTitle")
         iconName: editorModal.instanceId !== "" ? "edit" : "plus"
         closeHandler: function() {
@@ -509,28 +551,33 @@ PageShell {
         // zmianie filtra lub liczby modów
         readonly property real editorHeight: 600
 
+        readonly property int modInInstance: editorMods.filter(m => m.inFolder || m.enabled).length
+        readonly property int modInLibrary: editorMods.filter(m => m.managed && !m.enabled && !m.inFolder).length
+
         function filteredMods() {
             const needle = editorModsSearch.text.trim().toLowerCase()
-            let items = editorMods
-            if (editorModFilter === "enabled")
-                items = items.filter(m => m.managed && m.enabled)
-            else if (editorModFilter === "disabled")
-                items = items.filter(m => m.managed && !m.enabled)
-            else if (editorModFilter === "manual")
-                items = items.filter(m => !m.managed)
-
+            const library = editorModFilter === "library"
+            let items = editorMods.filter(m => library
+                ? m.managed && !m.enabled && !m.inFolder
+                : m.inFolder || m.enabled)
+            if (library && page.editorModOrigin !== "all")
+                items = items.filter(m => m.origin === page.editorModOrigin)
             if (needle !== "")
                 items = items.filter(m => (m.name || "").toLowerCase().indexOf(needle) >= 0)
 
-            // Zarządzane mody na górze, potem ręczne. W obrębie grupy
-            // zachowujemy czytelność przez nazwę.
-            return items.slice().sort((a, b) => {
+            // w instancji: najpierw dodane z Biblioteki, potem paczka;
+            // wewnątrz grup ulubione na górze, potem po nazwie
+            const sorted = items.slice().sort((a, b) => {
                 if (a.managed !== b.managed)
                     return a.managed ? -1 : 1
-                if (a.enabled !== b.enabled)
-                    return a.enabled ? -1 : 1
+                if (!!a.favorite !== !!b.favorite)
+                    return a.favorite ? -1 : 1
                 return (a.name || "").localeCompare(b.name || "", "pl")
             })
+            return sorted.map((m, i) => Object.assign({}, m, {
+                header: library || (i > 0 && sorted[i - 1].managed === m.managed) ? ""
+                    : I18n.t(m.managed ? "instances.mods.groupAdded" : "instances.mods.groupFolder")
+            }))
         }
 
         function setLocalMod(modId, enabled) {
@@ -567,7 +614,7 @@ PageShell {
 
         RowLayout {
             Layout.fillWidth: true
-            Layout.preferredHeight: editorModal.editorHeight
+            Layout.preferredHeight: editorModal.isNew ? editorLeft.implicitHeight : editorModal.editorHeight
             spacing: 18
 
             // ================================================================
@@ -580,13 +627,18 @@ PageShell {
                 contentHeight: editorLeft.implicitHeight
                 clip: true
 
-                ColumnLayout {
+                // nowa instancja nie ma listy modów, więc dane i opcje
+                // startu stają obok informacji zamiast pod nimi
+                GridLayout {
                     id: editorLeft
                     width: parent.width
-                    spacing: 12
+                    columns: editorModal.isNew ? 2 : 1
+                    rowSpacing: 12
+                    columnSpacing: 12
 
                 // compact status header
                 Rectangle {
+                    Layout.columnSpan: editorLeft.columns
                     Layout.fillWidth: true
                     implicitHeight: 58
                     radius: Dimensions.radiusMd
@@ -651,15 +703,23 @@ PageShell {
 
                 // ---------------- dane podstawowe --------------------------
                 Rectangle {
+                    Layout.preferredWidth: 1
+                    Layout.alignment: Qt.AlignTop
+                    Layout.rowSpan: editorModal.isNew ? 2 : 1
+                    Layout.fillHeight: editorModal.isNew
                     Layout.fillWidth: true
-                    implicitHeight: 390
+                    // wysokość z treści: sztywne 390 ucinało opis pod Protonem
+                    implicitHeight: infoColumn.implicitHeight + 32
                     radius: Dimensions.radiusMd
                     color: Theme.bg2
                     border.width: 1
                     border.color: Theme.border
 
                     ColumnLayout {
-                        anchors.fill: parent
+                        id: infoColumn
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
                         anchors.margins: 16
                         spacing: 10
 
@@ -761,8 +821,13 @@ PageShell {
                                              var gb = v.size_bytes > 0
                                                       ? (v.size_bytes / (1024 * 1024 * 1024)).toFixed(1) + " GB"
                                                       : ""
-                                             return { value: v.branch,
-                                                      label: v.branch + (gb !== "" ? "  ·  " + gb : "") }
+                                             // numer wersji: pobranej z jej plików, reszty wg Steama
+                                             var ver = v.game_version || v.version_name || ""
+                                             var parts = [v.branch]
+                                             if (ver !== "" && v.branch !== "v" + ver) parts.push(ver)
+                                             if (gb !== "") parts.push(gb)
+                                             if (!v.installed) parts.push(I18n.t("instances.gameVersion.notDownloaded"))
+                                             return { value: v.branch, label: parts.join("  ·  ") }
                                          }))
                                 value: editorBranch.value
                                 onPicked: (value) => editorBranch.value = value
@@ -795,7 +860,12 @@ PageShell {
                             DropdownButton {
                                 Layout.fillWidth: true
                                 options: [{value: "", label: I18n.t("protons.automatic")}]
-                                    .concat(Protons.installed.map(p => ({value: p.path, label: p.name})))
+                                    // ukryte znikają; wybrana w tej instancji zostaje widoczna.
+                                    // Przy tych samych nazwach dopisujemy źródło.
+                                    .concat(Protons.installed.filter(p => !p.hidden || p.path === editorProton.value).map(p => ({
+                                        value: p.path,
+                                        label: Protons.installed.some(o => o.name === p.name && o.path !== p.path)
+                                            ? p.name + " · " + (p.managed ? "launcher" : "Steam") : p.name})))
                                     .concat(editorProton.value !== "" && !Protons.installed.some(p => p.path === editorProton.value)
                                         ? [{value: editorProton.value, label: I18n.t("protons.missing") + " · " + editorProton.value}] : [])
                                 value: editorProton.value
@@ -809,6 +879,8 @@ PageShell {
 
                 // ---------------- katalog danych ---------------------------
                 Rectangle {
+                    Layout.preferredWidth: 1
+                    Layout.alignment: Qt.AlignTop
                     Layout.fillWidth: true
                     implicitHeight: 124
                     radius: Dimensions.radiusMd
@@ -909,6 +981,9 @@ PageShell {
 
                 // ---------------- flagi ------------------------------------
                 Rectangle {
+                    Layout.preferredWidth: 1
+                    Layout.alignment: Qt.AlignTop
+                    Layout.fillHeight: editorModal.isNew
                     Layout.fillWidth: true
                     // stała wysokość: w AppScrollView fillHeight nie działa
                     // (layout nie przydziela nadmiaru) - sekcja by się zwinęła
@@ -1091,82 +1166,34 @@ PageShell {
                     }
                 }
 
-                // mini statystyki
+                // dwie rzeczy osobno: co się załaduje i co można dodać
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 7
+                    spacing: 6
 
-                    Rectangle {
-                        Layout.fillWidth: true
-                        height: 50
-                        radius: 10
-                        color: Theme.bg2
-                        border.width: 1
-                        border.color: Theme.border
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 10
-                            anchors.topMargin: 7
-                            anchors.bottomMargin: 7
-                            spacing: 1
-                            Text { text: editorModal.isNew ? "-" : editorModal.modManaged; color: Theme.text; font.pixelSize: Typography.body + 1; font.weight: Font.DemiBold; font.family: Theme.fontFamily }
-                            Text { text: I18n.t("instances.stats.managed"); color: Theme.textMuted; font.pixelSize: Typography.micro; font.family: Theme.fontFamily }
-                        }
+                    FilterChip {
+                        label: I18n.t("instances.mods.tabInstance")
+                        count: editorModal.modInInstance
+                        active: editorModFilter === "instance"
+                        onClicked: { editorModFilter = "instance"; editorModsList.positionViewAtBeginning() }
                     }
-                    Rectangle {
-                        Layout.fillWidth: true
-                        height: 50
-                        radius: 10
-                        color: Theme.successSoft
-                        border.width: 1
-                        border.color: Theme.rgba(Theme.success, 0.22)
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 10
-                            anchors.topMargin: 7
-                            anchors.bottomMargin: 7
-                            spacing: 1
-                            Text { text: editorModal.isNew ? "-" : editorModal.modEnabled; color: Theme.success; font.pixelSize: Typography.body + 1; font.weight: Font.DemiBold; font.family: Theme.fontFamily }
-                            Text { text: I18n.t("instances.stats.enabled"); color: Theme.textMuted; font.pixelSize: Typography.micro; font.family: Theme.fontFamily }
-                        }
+                    FilterChip {
+                        label: I18n.t("instances.mods.tabLibrary")
+                        count: editorModal.modInLibrary
+                        active: editorModFilter === "library"
+                        onClicked: { editorModFilter = "library"; editorModsList.positionViewAtBeginning() }
                     }
-                    Rectangle {
-                        Layout.fillWidth: true
-                        height: 50
-                        radius: 10
-                        color: Theme.bg2
-                        border.width: 1
-                        border.color: Theme.border
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 10
-                            anchors.topMargin: 7
-                            anchors.bottomMargin: 7
-                            spacing: 1
-                            Text { text: editorModal.isNew ? "-" : editorModal.modDisabled; color: Theme.textSecondary; font.pixelSize: Typography.body + 1; font.weight: Font.DemiBold; font.family: Theme.fontFamily }
-                            Text { text: I18n.t("instances.stats.disabled"); color: Theme.textMuted; font.pixelSize: Typography.micro; font.family: Theme.fontFamily }
-                        }
-                    }
-                    Rectangle {
-                        Layout.fillWidth: true
-                        height: 50
-                        radius: 10
-                        color: Theme.bg2
-                        border.width: 1
-                        border.color: Theme.border
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 10
-                            anchors.topMargin: 7
-                            anchors.bottomMargin: 7
-                            spacing: 1
-                            Text { text: editorModal.isNew ? "-" : editorModal.modManual; color: Theme.textSecondary; font.pixelSize: Typography.body + 1; font.weight: Font.DemiBold; font.family: Theme.fontFamily }
-                            Text { text: I18n.t("instances.stats.manual"); color: Theme.textMuted; font.pixelSize: Typography.micro; font.family: Theme.fontFamily }
-                        }
+                    Item { Layout.fillWidth: true }
+                    DropdownButton {
+                        visible: editorModFilter === "library"
+                        compact: true
+                        options: [
+                            { value: "all", label: I18n.t("instances.mods.originAll") },
+                            { value: "manual", label: I18n.t("instances.mods.originManual") },
+                            { value: "discover", label: I18n.t("instances.mods.originDiscover") }
+                        ]
+                        value: page.editorModOrigin
+                        onPicked: value => { page.editorModOrigin = value; editorModsList.positionViewAtBeginning() }
                     }
                 }
 
@@ -1203,10 +1230,6 @@ PageShell {
                     Layout.fillWidth: true
                     spacing: 6
 
-                    FilterChip { label: I18n.t("instances.mods.filterAll"); count: editorModal.modTotal; active: editorModFilter === "all"; onClicked: editorModFilter = "all" }
-                    FilterChip { label: I18n.t("instances.mods.filterEnabled"); count: editorModal.modEnabled; active: editorModFilter === "enabled"; onClicked: editorModFilter = "enabled" }
-                    FilterChip { label: I18n.t("instances.mods.filterDisabled"); count: editorModal.modDisabled; active: editorModFilter === "disabled"; onClicked: editorModFilter = "disabled" }
-                    FilterChip { label: I18n.t("instances.mods.filterManual"); count: editorModal.modManual; active: editorModFilter === "manual"; onClicked: editorModFilter = "manual" }
                     Item { Layout.fillWidth: true }
                     Text {
                         text: editorModal.isNew ? "" : I18n.format(editorModal.filteredMods().length === 1 ? "instances.mods.results.one" : "instances.mods.results.many", {count: editorModal.filteredMods().length})
@@ -1294,10 +1317,30 @@ PageShell {
                             }
                         }
 
-                        delegate: Rectangle {
-                            id: modRow
+                        delegate: Item {
+                            id: modEntry
                             required property var modelData
                             width: editorModsList.width - 10
+                            height: modelData.header !== "" ? 92 : 66
+
+                            Text {
+                                visible: modEntry.modelData.header !== ""
+                                x: 4
+                                y: 6
+                                text: modEntry.modelData.header
+                                color: Theme.textMuted
+                                font.pixelSize: Typography.caption
+                                font.weight: Font.DemiBold
+                                font.family: Theme.fontFamily
+                            }
+
+                            Rectangle {
+                            id: modRow
+                            readonly property var modelData: modEntry.modelData
+                            readonly property bool inLibraryTab: editorModFilter === "library"
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
                             height: 66
                             radius: 10
                             color: modelData.managed
@@ -1383,14 +1426,16 @@ PageShell {
                                         spacing: 5
 
                                         StatusBadge {
+                                            visible: !modRow.inLibraryTab
                                             key: !modelData.managed ? "info" : (modelData.enabled ? "enabled" : "disabled")
-                                            label: !modelData.managed ? I18n.t("instances.mod.status.manual") : (modelData.enabled ? I18n.t("instances.mod.status.enabled") : I18n.t("instances.mod.status.disabled"))
+                                            label: !modelData.managed ? I18n.t("instances.mod.status.folder") : (modelData.enabled ? I18n.t("instances.mod.status.enabled") : I18n.t("instances.mod.status.disabled"))
                                         }
 
                                         Text {
                                             Layout.fillWidth: true
-                                            text: !modelData.managed
-                                                  ? I18n.t("instances.mod.location.manual")
+                                            text: modRow.inLibraryTab
+                                                  ? I18n.t(modelData.origin === "discover" ? "instances.mods.originDiscover" : "instances.mods.originManual")
+                                                  : !modelData.managed ? I18n.t("instances.mod.location.manual")
                                                   : (modelData.inFolder ? I18n.t("instances.mod.location.present") : I18n.t("instances.mod.location.ready"))
                                             color: Theme.textMuted
                                             font.pixelSize: Typography.micro
@@ -1400,11 +1445,34 @@ PageShell {
                                     }
                                 }
 
-                                ToggleSwitch {
+                                IconButton {
                                     visible: modelData.managed
+                                    icon: modelData.favorite ? "star-filled" : "star"
+                                    tint: modelData.favorite ? Theme.accent : Theme.textMuted
+                                    hoverTint: Theme.accent
+                                    buttonSize: 30
+                                    iconSize: 14
+                                    tooltip: I18n.t(modelData.favorite ? "mods.favorite.remove" : "mods.favorite.add")
+                                    onClicked: {
+                                        Profiles.toggleModFavorite(modelData.modId)
+                                        page.loadEditorMods(true)
+                                    }
+                                }
+
+                                ToggleSwitch {
+                                    visible: modelData.managed && !modRow.inLibraryTab
                                     checked: modelData.enabled
                                     enabled: !Game.isRunning
                                     onToggled: (checked) => page.setEditorMod(modelData.modId, checked, modelData.dependencies || [])
+                                }
+
+                                SecondaryButton {
+                                    visible: modRow.inLibraryTab
+                                    text: I18n.t("instances.mods.add")
+                                    icon: "plus"
+                                    compact: true
+                                    disabled: Game.isRunning
+                                    onClicked: page.setEditorMod(modelData.modId, true, modelData.dependencies || [])
                                 }
 
                                 IconButton {
@@ -1427,6 +1495,7 @@ PageShell {
                                        ? (modelData.enabled ? Theme.success : Theme.textFaint)
                                        : Theme.info
                                 opacity: modHover.hovered ? 1 : 0.55
+                            }
                             }
                         }
 
@@ -1882,7 +1951,8 @@ PageShell {
     }
 
     // filtr modyfikatora listy w edytorze: all / enabled / disabled / manual
-    property string editorModFilter: "all"
+    property string editorModFilter: "instance"
+    property string editorModOrigin: "all"
 
     // flag backing store (ToggleSwitch renders; these hold the values)
     Item { id: noeosCheck; property bool checked: false }
@@ -1907,8 +1977,14 @@ PageShell {
         property string instanceNameToDelete: ""
         optionLabel: I18n.t("instances.delete.option")
         // druga linia obrony: modal mógł zostać otwarty, zanim gra wystartowała
-        confirmDisabled: Game.isRunning
-        onConfirmed: Profiles.remove(instanceToDelete, optionChecked)
+        // ptaszek niczego nie wybiera: potwierdza i odblokowuje "Usuń"
+        confirmDisabled: Game.isRunning || !optionChecked
+        onConfirmed: Profiles.remove(instanceToDelete, true)
+    }
+
+    ConfirmModal {
+        id: hideDefaultConfirm
+        onConfirmed: Profiles.setDefaultHidden(true)
     }
 
     ConfirmModal {

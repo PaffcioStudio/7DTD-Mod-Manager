@@ -37,6 +37,7 @@ print("seeded; legacy exists:", leg.is_dir(), "| backups/inst2:", (fs.backups_ro
 
 from PySide6.QtCore import QTimer, QPoint, QPointF, Qt
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QApplication
 from PySide6.QtTest import QTest
 import main as appmain
 
@@ -177,9 +178,9 @@ step(1200, s_after_migration); step(100, s_click_trash); step(1500, s_modal_show
 step(1500, s_after_delete); step(100, s_corrupt_and_restore_click); step(1500, s_restore_modal)
 step(100, s_confirm_restore); step(2500, s_after_restore)
 
-_orig_exec = QGuiApplication.exec
+_orig_exec = QApplication.exec
 def _patched_exec(*a):
     QTimer.singleShot(1500, driver)
     return _orig_exec()
-QGuiApplication.exec = staticmethod(_patched_exec)
+QApplication.exec = staticmethod(_patched_exec)
 sys.exit(appmain.main(["--page", "modpacks"]))

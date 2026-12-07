@@ -18,18 +18,34 @@ Rectangle {
 
     signal fullscreenRequested(int index)
 
-    function next() {
-        if (multiple)
-            currentIndex = (currentIndex + 1) % count
+    // kierunek ostatniej zmiany (-1 / 1) - z tej strony wjeżdża nowe zdjęcie
+    property int slideDirection: 1
+    property real wheelRest: 0
+
+    function step(direction) {
+        if (!multiple)
+            return
+        slideDirection = direction
+        previousShot.source = shot.source
+        previousShot.opacity = 1
+        currentIndex = (currentIndex + direction + count) % count
+        slideIn.restart()
     }
 
-    function prev() {
-        if (multiple)
-            currentIndex = (currentIndex - 1 + count) % count
+    function next() { step(1) }
+    function prev() { step(-1) }
+
+    function imageAt(offset) {
+        return count > 0 ? String(images[(currentIndex + offset + count) % count] || "") : ""
     }
 
     // nowa lista zdjęć (inny mod / dociągnięte szczegóły) = zaczynamy od pierwszego
-    onImagesChanged: currentIndex = 0
+    onImagesChanged: {
+        slideIn.stop()
+        previousShot.source = ""
+        slide.x = 0
+        currentIndex = 0
+    }
 
     visible: count > 0
     radius: 10
@@ -38,8 +54,22 @@ Rectangle {
     border.color: Theme.border
     clip: true
 
+    ParallelAnimation {
+        id: slideIn
+        NumberAnimation {
+            target: slide; property: "x"
+            from: gallery.slideDirection * gallery.width * 0.22; to: 0
+            duration: Theme.normal; easing.type: Easing.OutCubic
+        }
+        NumberAnimation {
+            target: previousShot; property: "opacity"
+            from: 1; to: 0; duration: Theme.normal
+        }
+    }
+
     Image {
         id: shot
+        transform: Translate { id: slide }
         anchors.fill: parent
         anchors.margins: 1
         source: gallery.count > 0 ? String(gallery.images[gallery.currentIndex] || "") : ""
@@ -52,6 +82,32 @@ Rectangle {
         mipmap: true
         opacity: status === Image.Ready ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: 140 } }
+    }
+
+    // poprzednie zdjęcie wygasa NAD nowym, które w tym czasie wjeżdża
+    // (główny Image musi zostać pierwszym dzieckiem galerii)
+    Image {
+        id: previousShot
+        anchors.fill: parent
+        anchors.margins: 1
+        fillMode: Image.PreserveAspectFit
+        sourceSize.width: 1280
+        asynchronous: true
+        smooth: true
+        mipmap: true
+        Behavior on opacity { NumberAnimation { duration: Theme.normal } }
+    }
+
+    // sąsiednie zdjęcia wczytane zawczasu, żeby przejście nie migało
+    Repeater {
+        model: gallery.multiple ? [1, -1] : []
+        Image {
+            required property int modelData
+            visible: false
+            asynchronous: true
+            sourceSize.width: 1280
+            source: gallery.imageAt(modelData)
+        }
     }
 
     // ładowanie / błąd
@@ -87,6 +143,23 @@ Rectangle {
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onClicked: gallery.fullscreenRequested(gallery.currentIndex)
+    }
+
+    // kółko nad zdjęciem przewija zdjęcia (reszta panelu stoi w miejscu)
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.NoButton
+        enabled: gallery.multiple
+        onWheel: (wheel) => {
+            const delta = wheel.angleDelta.y || wheel.angleDelta.x || wheel.pixelDelta.y
+            // gładzik wysyła drobne porcje - zbieramy je do pełnego ząbka
+            gallery.wheelRest += delta
+            if (Math.abs(gallery.wheelRest) >= 120) {
+                gallery.step(gallery.wheelRest < 0 ? 1 : -1)
+                gallery.wheelRest = 0
+            }
+            wheel.accepted = true
+        }
     }
 
     // podpowiedź "powiększ" - widoczna po najechaniu na zdjęcie

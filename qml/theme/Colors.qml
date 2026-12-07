@@ -43,6 +43,12 @@ QtObject {
                                 : mode === "stalker-light" ? "#8F7760"
                                 : mode === "dark" ? "#3A4763" : "#93A0B6"
 
+    // tło zakładek poza pulpitem: przejście w kolor motywu i faktura
+    property color pageTint: mode === "stalker" ? "#2A120B"
+                             : mode === "stalker-light" ? "#DCC3A8"
+                             : mode === "dark" ? "#24101A" : "#EAD8D6"
+    readonly property bool lightMode: mode === "light" || mode === "stalker-light"
+
     // text
     property color text: mode === "stalker" ? "#EEE7D9"
                          : mode === "stalker-light" ? "#2D261F"

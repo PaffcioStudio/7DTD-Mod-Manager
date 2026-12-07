@@ -23,6 +23,10 @@ Item {
     property bool disabled: false
     readonly property int optionHeight: 36
     readonly property bool menuOpened: menu.opened
+    readonly property real menuTop: menu.y
+    // gdy tylko część pozycji ma ikonę, reszta rezerwuje na nią miejsce
+    readonly property bool hasIcons: options.some(o => (o.icon || "") !== "")
+    readonly property real menuHeight: menu.height
 
     readonly property string currentLabel: {
         for (let i = 0; i < options.length; i++) {
@@ -131,21 +135,25 @@ Item {
         menu.width = Math.max(root.width, 226)
         // sufit wysokości: widoczne ~6 pozycji jednocześnie, dłuższa lista
         // scrolluje się w środku zamiast wychodzić poza ekran
-        menu.maxMenuHeight = Math.min(
-            Math.max(200, overlay.height - 32),
-            root.optionHeight * 6 + menu.topPadding + menu.bottomPadding + 2)
-
         const margin = 8
+        const gap = 6
+        const padding = menu.topPadding + menu.bottomPadding
+        const cap = root.optionHeight * 6 + padding + 2
+        // Wysokość liczymy z liczby pozycji: przed pierwszym otwarciem
+        // implicitHeight listy bywa jeszcze zerowy i lista lądowała poza oknem.
+        const wanted = Math.min(root.options.length * root.optionHeight + padding, cap)
+
         const below = root.mapToItem(overlay, 0, root.height)
         const top = root.mapToItem(overlay, 0, 0)
-        const popupH = menu.implicitHeight
-        const belowY = below.y + 6
-        const aboveY = top.y - popupH - 6
+        const spaceBelow = overlay.height - margin - below.y - gap
+        const spaceAbove = top.y - gap - margin
+        const down = wanted <= spaceBelow || spaceBelow >= spaceAbove
+        menu.maxMenuHeight = Math.max(root.optionHeight + padding,
+                                      Math.min(cap, down ? spaceBelow : spaceAbove))
+        const popupH = Math.min(wanted, menu.maxMenuHeight)
 
         menu.x = Math.max(margin, Math.min(below.x, overlay.width - menu.width - margin))
-        menu.y = belowY + popupH <= overlay.height - margin || aboveY < margin
-                 ? belowY
-                 : Math.max(margin, aboveY)
+        menu.y = down ? below.y + gap : top.y - gap - popupH
         menu.open()
         menu.forceActiveFocus()
     }
@@ -225,11 +233,13 @@ Item {
                                 Icon {
                                     name: item.modelData.icon || ""
                                     size: 15
-                                    tint: item.selected ? Theme.accent : Theme.textMuted
+                                    tint: item.selected || item.modelData.icon === "star-filled"
+                                          ? Theme.accent : Theme.textMuted
                                     visible: (item.modelData.icon || "") !== ""
                                     Layout.preferredWidth: visible ? 15 : 0
                                     Layout.alignment: Qt.AlignVCenter
                                 }
+                                Item { Layout.preferredWidth: root.hasIcons && (item.modelData.icon || "") === "" ? 15 : 0 }
 
                                 Text {
                                     text: I18n.resolveMessage(item.modelData.label)

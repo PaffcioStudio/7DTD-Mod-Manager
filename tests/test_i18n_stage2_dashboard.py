@@ -14,7 +14,7 @@ KEYS = (
     "dashboard.stat.conflicts", "dashboard.stat.updates",
     "dashboard.stopGame.title", "dashboard.stopGame.message", "dashboard.stopGame.confirm",
     "dashboard.activeInstance.title", "dashboard.activeInstance.caption",
-    "dashboard.activeInstance.enabledMods", "dashboard.activeInstance.ready",
+    "dashboard.activeInstance.ready",
     "dashboard.activeInstance.none", "dashboard.activeInstance.manage",
     "dashboard.conflicts.title", "dashboard.conflicts.attention",
     "dashboard.conflicts.loadingOrder", "dashboard.conflicts.detected",
@@ -40,8 +40,9 @@ def test_i18n_has_safe_placeholder_formatting():
 
 def test_dashboard_uses_translation_keys_for_user_visible_text():
     assert 'import "../i18n"' in DASHBOARD
-    assert 'title: I18n.t(modelData.titleKey)' in DASHBOARD
-    assert 'I18n.format("dashboard.activeInstance.enabledMods"' in DASHBOARD
+    # liczby przeniosły się z osobnych kart do nagłówka (HeroCard)
+    assert 'StatCard' not in DASHBOARD and 'I18n.t("hero.updates")' in HERO
+    assert 'I18n.format("instances.profile.packMods"' in DASHBOARD
     assert 'I18n.format("dashboard.conflicts.attention"' in DASHBOARD
     assert 'I18n.format("dashboard.conflicts.detected"' in DASHBOARD
     forbidden = (

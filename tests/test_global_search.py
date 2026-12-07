@@ -99,3 +99,28 @@ def test_app_header_exposes_search_focus_for_global_popup():
 
     qml = (Path(__file__).parents[1] / "qml" / "components" / "AppHeader.qml").read_text(encoding="utf-8")
     assert "property bool searchFocused" in qml or "property alias searchFocused" in qml or "readonly property bool searchFocused" in qml
+
+
+def test_search_covers_backups_profiles_versions_and_protons():
+    from types import SimpleNamespace
+
+    manager = GlobalSearchManager(
+        ModsStub(), ProfilesStub(),
+        modpacks=SimpleNamespace(backupNames=["Zimowa kopia"], backedUpIds=["b1"]),
+        game_profiles=SimpleNamespace(model=SimpleNamespace(
+            items=[SimpleNamespace(profile_id="p1", name="Zimowy profil")])),
+        game_versions=SimpleNamespace(versions=[
+            {"branch": "zim", "installed": True}, {"branch": "zim-brak", "installed": False}]),
+        protons=SimpleNamespace(installed=[{"name": "GE-Zim"}]))
+    hits = manager._local_results("zim")
+    found = {(r["kind"], r["id"]) for r in hits}
+    assert {("backup", "b1"), ("gameProfile", "p1"), ("gameVersion", "zim"), ("proton", "GE-Zim")} <= found
+    assert ("gameVersion", "zim-brak") not in found
+    manager.shutdown()
+
+
+def test_settings_are_searchable_by_everyday_words():
+    from pathlib import Path
+
+    index = (Path(__file__).resolve().parents[1] / "qml/i18n/searchIndex.js").read_text(encoding="utf-8")
+    assert 'key: "settings.onGameStart.label", words: "tray zasobnik' in index

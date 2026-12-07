@@ -71,6 +71,7 @@ from backend.mod_manager import ModManager
 from services import install_log
 from services.i18n_message import message as i18n_message
 from models.mod import human_size
+from services.friendly_error import friendly_error
 from services import filesystem_service as fs
 from services.settings_service import SettingsService
 
@@ -284,7 +285,8 @@ class DownloadListModel(QAbstractListModel):
         attr = {
             self.IdRole: item.id,
             self.TitleRole: item.title,
-            self.SubtitleRole: item.subtitle,
+            # także błędy zapisane w kolejce przez wcześniejsze sesje
+            self.SubtitleRole: friendly_error(item.subtitle) if item.status == "failed" else item.subtitle,
             self.ProgressRole: item.progress if known_progress else 0.0,
             self.ProgressTextRole: progress_label if known_progress else "",
             self.TotalTextRole: human_size(total) if known else "",
@@ -354,6 +356,7 @@ class DownloadManager(QObject):
     activeCountChanged = Signal()
     completedCountChanged = Signal()
     activeMapChanged = Signal()
+    gameTransferChanged = Signal()
     # real URL downloads (stage 5); emitted from worker threads
     urlProgress = Signal(str, object, object, str)   # id, done, total, label; object keeps 64-bit+ byte counts safe
     urlState = Signal(str, str)                # id, "downloading"/"paused"/"completed[:info]"/"failed:msg"/"cancelled"
@@ -777,6 +780,32 @@ class DownloadManager(QObject):
             logger.debug("Failed to verify installation of mod %s", slug, exc_info=True)
         return False
 
+    @Property("QVariantMap", notify=gameTransferChanged)
+    def gameTransfer(self) -> dict:
+        """Postęp pobieranej wersji gry dla zakładki Wydania Steam."""
+        item = next((i for i in self._model.items
+                     if i.kind == "game" and i.status == "downloading"), None)
+        if item is None:
+            return {}
+        amount = ""
+        if item.total_bytes > 0:
+            amount = f"{human_size(max(0, item.downloaded))} / {human_size(item.total_bytes)}"
+        speed = "" if item.speed <= 0 else item.speed_text
+        return {"branch": item.ref_id,
+                "text": " · ".join(part for part in (amount, speed) if part)}
+
+    @Slot(str)
+    def cancelGameVersion(self, branch: str) -> None:
+        """Anulowanie z zakładki Wydania Steam - tą samą drogą co z kolejki."""
+        item = next((i for i in self._model.items
+                     if i.kind == "game" and i.ref_id == branch
+                     and i.status in ("downloading", "paused", "queued")), None)
+        if item is not None:
+            self.cancelAt(item.id)
+        elif self._game_versions is not None \
+                and getattr(self._game_versions, "downloadingBranch", "") == branch:
+            self._game_versions.cancel()
+
     @Property("QVariantMap", notify=activeMapChanged)
     def modDownloads(self) -> dict:
         """Stan pobrań widoczny dla Discover i drawerów.
@@ -922,6 +951,7 @@ class DownloadManager(QObject):
         self.activeCountChanged.emit()
         self.completedCountChanged.emit()
         self.activeMapChanged.emit()
+        self.gameTransferChanged.emit()
         # hook trwałości kolejki: każda zmiana stanu pozycji przechodzi
         # przez _emit_counts; zapis pomija niezmieniony payload
         self._persist_queue()
@@ -1252,6 +1282,7 @@ class DownloadManager(QObject):
         else:
             item._last_sample = (now, item.downloaded)
         item.status = "downloading"
+        self.gameTransferChanged.emit()
         if status and status != item.subtitle:
             # Pokazujemy aktualnie obrabiany plik pod paskiem zamiast
             # zostawiać użytkownika z surowym stdout DepotDownloadera.
@@ -1858,7 +1889,11 @@ class DownloadManager(QObject):
                                     mod_version=file.version,
                                 )
                             }
-                            if len(detected) > 1:
+                            # Wybór ma sens tylko przy kilku plikach; "v3.4" i
+                            # "v3.4.0" to ta sama wersja. Aktualizacja bierze plik
+                            # główny - ten, którego numer zgłosiło sprawdzanie.
+                            families = {re.sub(r"(\.0)+$", "", v) for v in detected}
+                            if item.kind != "update" and len(info.files) > 1 and len(families) > 1:
                                 raise modpack_downloader.DownloadError(
                                     i18n_message("download.mod.selectGameVersion")
                                 )
@@ -1920,6 +1955,11 @@ class DownloadManager(QObject):
 
                 install_branch = (item.game_version if item.allow_incompatible_file
                                   else inferred_branch or item.game_version)
+                # Aktualizacja podmienia mod już obecny w Bibliotece: nie
+                # należy do wersji gry. Numer z tytułu strony ("V3.2 b9")
+                # kazał pobierać grę, a potem odrzucał plik jako niezgodny.
+                if item.kind == "update":
+                    install_branch = ""
                 if install_branch:
                     install_branch = required_game_branch(install_branch)
                     install_branch = resolve_downloaded_branch(install_branch) or install_branch
@@ -2273,8 +2313,13 @@ class DownloadManager(QObject):
             mod_folders, enable=False, source=f"web:{slug}", cancel_event=cancel,
             game_version=game_version)
 
-        instance_name = (title or slug)[:60]
+        base_name = (title or slug)[:60]
         registry = inst_mod.load_instances()
+        # nazwa może być zajęta, także przez kopię usuniętej instancji
+        instance_name, counter = base_name, 2
+        while inst_mod.validate_instance_name(instance_name, registry):
+            instance_name = f"{base_name} ({counter})"[:60]
+            counter += 1
         required_branch = required_game_branch(game_version)
         if required_branch:
             required_branch = resolve_downloaded_branch(required_branch) or required_branch
@@ -2581,7 +2626,7 @@ class DownloadManager(QObject):
         if state.startswith(("failed:", "confirm_compatibility:")):
             item.status = "failed"
             item.speed = 0.0
-            item.subtitle = state.split(":", 1)[1]
+            item.subtitle = friendly_error(state.split(":", 1)[1])
             self._model.touch_all()
             self._emit_counts()
             if (item.kind == "mod" and not item.allow_incompatible_file
@@ -2595,6 +2640,7 @@ class DownloadManager(QObject):
                     branch = json.loads(item.subtitle.split("|", 1)[1])["branch"]
                     item.game_version = branch
                     self._ask_missing_game(branch, lambda: self.retryAt(item.id))
+                    return  # to pytanie do użytkownika, nie nieudane pobranie
                 except (ValueError, KeyError):
                     pass
             self._bus.toastKey("toast.downloads.failed", {"title": item.title or item.subtitle}, "error")

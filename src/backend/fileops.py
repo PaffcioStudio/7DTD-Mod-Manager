@@ -172,11 +172,24 @@ def copy_tree_with_progress(
 
     done = 0
     _report(progress_cb, 0, total, i18n_message("fileops.preparing", {"name": src.name}))
-    for dirpath, _dirnames, filenames in os.walk(src, followlinks=False):
+    for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
         check_cancel(cancel_event)
         rel = Path(dirpath).relative_to(src)
         target_dir = dst if str(rel) == "." else dst / rel
         target_dir.mkdir(parents=True, exist_ok=True)
+        # dowiązania do folderów (mody z Biblioteki w Mods/) os.walk podaje w
+        # dirnames i do nich nie wchodzi - bez tego znikały z kopii
+        for dname in dirnames:
+            sp = Path(dirpath) / dname
+            if not sp.is_symlink():
+                continue
+            tp = target_dir / dname
+            if tp.is_symlink() or tp.is_file():
+                tp.unlink()
+            if not tp.exists():
+                os.symlink(os.readlink(sp), tp, target_is_directory=True)
+            done += 1
+            _report(progress_cb, done, total, dname if str(rel) == "." else str(rel / dname))
         for fname in filenames:
             check_cancel(cancel_event)
             sp = Path(dirpath) / fname

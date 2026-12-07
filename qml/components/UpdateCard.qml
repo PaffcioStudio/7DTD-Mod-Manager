@@ -14,6 +14,9 @@ Item {
     property string newVersion: ""
     property string updatedAgo: ""
     property string sizeText: ""
+    property string thumbUrl: ""
+    // ikona moda; strzałka, gdy jej brak i w trakcie pobierania
+    readonly property bool showThumb: thumbImage.status === Image.Ready && !isDownloading
     property var downloadState: null     // null | {progress, statusKey}
 
     readonly property bool inFlight: downloadState !== null && downloadState.statusKey !== "completed"
@@ -52,12 +55,33 @@ Item {
                 border.color: Theme.rgba(Theme.accent, 0.3)
             }
 
+            Image {
+                id: thumbImage
+                anchors.fill: parent
+                anchors.margins: 1
+                source: root.thumbUrl
+                asynchronous: true
+                fillMode: Image.PreserveAspectCrop
+                visible: root.showThumb
+            }
+
+            // rama maskująca kwadratowe narożniki ikony
+            Rectangle {
+                anchors.fill: parent
+                radius: 12
+                color: "transparent"
+                border.width: 2
+                border.color: Theme.bg2
+                visible: root.showThumb
+            }
+
             Icon {
                 id: updateIcon
                 anchors.centerIn: parent
                 name: "refresh-cw"
                 tint: Theme.accent
-                size: 19
+                size: 20
+                visible: !root.showThumb
             }
 
             RotationAnimation {

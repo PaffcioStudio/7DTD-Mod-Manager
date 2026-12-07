@@ -2,7 +2,7 @@
 
 A Linux desktop launcher and mod manager for **7 Days to Die**, built with Python, PySide6 and QML. Manage game releases from **Alpha 5 onward**, isolated instances, mods and overhauls in one application.
 
-**Current version:** 1.0.52  
+**Current version:** 1.0.53  
 **UI languages:** English (default) and Polish
 
 ## Screenshots
@@ -52,6 +52,7 @@ A Linux desktop launcher and mod manager for **7 Days to Die**, built with Pytho
 - Create separate setups with their own mods, saves and game settings, and assign the required game release to each one.
 - Rename, duplicate, edit and remove instances; keep favorites protected from accidental deletion.
 - Select a game executable, Proton version and launch options for each instance.
+- Set default game settings for new instances (graphics, field of view, frame limit, volume and music, mouse, subtitles, temperature unit, voice chat, Discord, EULA) without ever overwriting what you change in the game.
 - Track playtime and last played dates. Filter and sort instances, then browse them as a grid, list or spotlight cards.
 
 ### Steam releases and local imports
@@ -60,6 +61,7 @@ A Linux desktop launcher and mod manager for **7 Days to Die**, built with Pytho
 - Browse 32 historical Alpha 5-8.8 releases with automatically selected Windows depots and manifests. Availability depends on Steam's current depot access.
 - Keep downloaded game versions separate from the normal Steam installation and check the required version before launching a modded instance.
 - Reinstall into a staging folder before replacing an existing copy, or uninstall a managed game release.
+- Get notified when Steam has a newer build of a downloaded branch; updates are started manually.
 - Import an existing game folder as a historical release or under a custom name. Imports use symbolic links and check for duplicates; removing an import preserves the source files.
 
 ### Discover and search

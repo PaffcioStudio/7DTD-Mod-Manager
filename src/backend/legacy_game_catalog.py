@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from services import date_format
 
 
 @dataclass(frozen=True)
@@ -95,7 +96,7 @@ def release_options() -> list[dict]:
             "label": entry.label,
             "label_key": ("steamReleases.legacy.release." + entry.branch
                           if entry.branch in _TRANSLATED_RELEASES else ""),
-            "date": date.fromisoformat(entry.date).strftime("%d-%m-%Y"),
+            "date": date_format.format_date(date.fromisoformat(entry.date)),
             "depot": entry.depot,
             "manifest": entry.manifest,
             "osarch": entry.osarch,

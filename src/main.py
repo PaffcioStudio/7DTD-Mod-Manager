@@ -38,7 +38,8 @@ def _early_interrupt(signum, frame):
 signal.signal(signal.SIGINT, _early_interrupt)
 
 from PySide6.QtCore import Property, QObject, QTimer, QUrl  # noqa: E402
-from PySide6.QtGui import QGuiApplication, QIcon  # noqa: E402
+from PySide6.QtGui import QIcon  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine  # noqa: E402
 from PySide6.QtQml import QQmlNetworkAccessManagerFactory
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkDiskCache
@@ -61,6 +62,8 @@ from backend.modpack_manager import ModpackManager  # noqa: E402
 from backend.profile_manager import ProfileManager  # noqa: E402
 from backend.game_profiles import GameProfileManager  # noqa: E402
 from services import filesystem_service as fs  # noqa: E402
+from services.launch_status import LaunchStatus  # noqa: E402
+from services.tray import TrayController  # noqa: E402
 from services.app_info import AppInfo, APP_NAME, APP_VERSION, ORG_NAME  # noqa: E402
 from services.icon_service import IconService  # noqa: E402
 from services.settings_service import SettingsService  # noqa: E402
@@ -87,6 +90,7 @@ class BootOptions(QObject):
     def __init__(self, args, parent=None) -> None:
         super().__init__(parent)
         self._page = args.page or ""
+        self._section = getattr(args, "section", "") or ""
         self._drawer_mod = args.open_drawer or ""
         self._discover_provider = args.discover_provider or ""
         self._wait_ms = int(args.wait)
@@ -100,6 +104,10 @@ class BootOptions(QObject):
     @Property(str, constant=True)
     def page(self) -> str:
         return self._page
+
+    @Property(str, constant=True)
+    def section(self) -> str:
+        return self._section
 
     @Property(str, constant=True)
     def sidebarPreview(self) -> str:
@@ -134,6 +142,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=APP_NAME)
     parser.add_argument("--language", choices=("en", "pl"), default="",
                         help="session language override; does not change saved settings")
+    parser.add_argument("--theme", choices=("dark", "light", "stalker", "stalker-light"), default="",
+                        help="session theme override; does not change saved settings")
+    parser.add_argument("--accent", default="",
+                        help="session accent color override (#RRGGBB); not saved")
+    parser.add_argument("--section", default="",
+                        help="initial Settings section, used with --page settings")
     parser.add_argument("--page", default="",
                         help="initial page (dashboard/mods/profiles/…)")
     parser.add_argument("--open-drawer", default="",
@@ -174,7 +188,7 @@ def setup_logging(settings: SettingsService) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv if argv is not None else sys.argv[1:])
 
-    app = QGuiApplication(sys.argv[:1])
+    app = QApplication(sys.argv[:1])   # QtWidgets: wymaga tego ikona w zasobniku
     app.setOrganizationName(ORG_NAME)
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(APP_VERSION)
@@ -196,6 +210,10 @@ def main(argv: list[str] | None = None) -> int:
     settings = SettingsService(persist=not bool(args.screenshot))
     if args.language:
         settings.set_session_language(args.language)
+    if args.theme:
+        settings.set_session_theme(args.theme)
+    if args.accent:
+        settings.set_session_accent(args.accent)
     app.aboutToQuit.connect(settings.flush)
     setup_logging(settings)
     try:
@@ -236,7 +254,13 @@ def main(argv: list[str] | None = None) -> int:
         protons = boot_step("ProtonManager", ProtonManager)
         instance_logs = boot_step("InstanceLogs", InstanceLogs)
         downloads.setGameVersionsManager(game_versions)
-        global_search = boot_step("GlobalSearchManager", lambda: GlobalSearchManager(mods, profiles))
+        launch_status = LaunchStatus(game)
+        # daty sformatowane po stronie Pythona trzeba przeliczyć po zmianie formatu
+        settings.dateFormatChanged.connect(modpacks.refresh)
+        settings.dateFormatChanged.connect(game_versions.datesChanged)
+        global_search = boot_step("GlobalSearchManager", lambda: GlobalSearchManager(
+            mods, profiles, modpacks=modpacks, game_profiles=game_profiles,
+            game_versions=game_versions, protons=protons))
     except Exception:
         logger.exception("Failed to initialize the application backend")
         return 1
@@ -317,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     context.setContextProperty("AppUpdates", app_updates)
     context.setContextProperty("Conflicts", conflicts)
     context.setContextProperty("Game", game)
+    context.setContextProperty("LaunchStatus", launch_status)
     context.setContextProperty("FileBrowser", file_browser)
     context.setContextProperty("GameVersions", game_versions)
     context.setContextProperty("Protons", protons)
@@ -334,10 +359,16 @@ def main(argv: list[str] | None = None) -> int:
 
     window = engine.rootObjects()[0]
 
+    if not args.screenshot:
+        tray = TrayController(app, window, settings, game, app.windowIcon(), parent=app)
+        if settings.startMinimized:
+            QTimer.singleShot(0, tray.hide_to_tray)
+
     # sprawdzenie nowego wydania programu (jeśli włączone w Ustawieniach);
     # pomijamy w trybie zrzutu ekranu, żeby nie robić zapytań sieciowych w testach
     if not args.screenshot:
         QTimer.singleShot(2500, app_updates.checkOnStartup)
+        QTimer.singleShot(4000, protons.checkForNews)
 
     # ------------------------------------------------------------------ #
     # automated screenshot (dev/testing aid)

@@ -40,6 +40,7 @@ from datetime import datetime
 from pathlib import Path
 
 from backend.game_process import (
+    instance_compat_dir,
     GameProcessInfo,
     build_launch_args,
     find_game_processes,
@@ -285,6 +286,15 @@ def normalize_data_dir(value: str) -> str:
     return str(Path(stripped).expanduser().resolve(strict=False))
 
 
+def _orphan_backups(instances: list[Instance]) -> list:
+    """Kopie usuniętych instancji: ich nazwa i folder są zarezerwowane, bo
+    "Przywróć" odtwarza instancję w tym folderze, czyszcząc go."""
+    from backend import modpacks
+
+    existing = {other.instance_id for other in instances}
+    return [r for r in modpacks.load_backups() if r.instance_id not in existing]
+
+
 def validate_instance_name(
     name: str, instances: list[Instance], *, current_id: str | None = None,
 ) -> str | None:
@@ -299,6 +309,9 @@ def validate_instance_name(
             continue
         if other.name.casefold() == folded:
             return i18n_message("instances.nameDuplicate", {"name": stripped})
+    if any(r.instance_name.casefold() == folded for r in _orphan_backups(instances)
+           if r.instance_id != current_id):
+        return i18n_message("instances.nameReservedByBackup", {"name": stripped})
     return None
 
 
@@ -328,6 +341,10 @@ def validate_instance_data_dir(
             continue
         if normalize_data_dir(other.data_dir) == normalized:
             return i18n_message("instances.dataPathDuplicate", {"name": other.name})
+    for record in _orphan_backups(instances):
+        if record.instance_id != current_id and record.data_dir \
+                and normalize_data_dir(record.data_dir) == normalized:
+            return i18n_message("instances.dataPathReservedByBackup", {"name": record.instance_name})
 
     path = Path(normalized)
     if path.exists():
@@ -461,6 +478,23 @@ def delete_instance(
     except OSError:
         pass
     return remaining
+
+
+def remove_instance_compat(instance_id: str) -> None:
+    """Usuwa prefiksy Proton usuniętej instancji (wszystkie wersje gry).
+
+    Prefiks zawiera dowiązania do "/" (dosdevices/z:) i do folderu danych
+    instancji - remove_tree_with_progress kasuje same dowiązania, nigdy ich
+    celów. Instancja domyślna korzysta ze wspólnych prefiksów, których tu
+    nie ruszamy."""
+    if not instance_id or instance_id == DEFAULT_INSTANCE_ID:
+        return
+    target = instance_compat_dir(instance_id)
+    if not target.exists() and not target.is_symlink():
+        return
+    remove_tree_with_progress(target)
+    if target.exists():
+        raise OSError(f"Could not remove the whole Proton prefix: {target}")
 
 
 # --- Uruchamianie ---

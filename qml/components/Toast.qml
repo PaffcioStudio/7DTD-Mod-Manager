@@ -26,7 +26,7 @@ Item {
     height: Math.max(52, contentCol.implicitHeight + 22)
 
     opacity: 1
-    readonly property int durationMs: 5800
+    property int durationMs: 5800
 
     function dismiss() {
         if (!exitAnim.running) exitAnim.start()

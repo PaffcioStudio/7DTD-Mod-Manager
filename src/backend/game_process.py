@@ -26,6 +26,7 @@ conversion belongs to the instances layer, not here.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -37,7 +38,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from backend import bepinex_loader, mod_dedup
+from backend import bepinex_loader, game_prefs, mod_dedup
 from backend.wine_paths import to_wine_path
 
 logger = logging.getLogger(__name__)
@@ -716,6 +717,11 @@ def find_proton() -> tuple[Path | None, Path | None]:
 
     if not candidates:
         return None, None
+    # "Automatycznie" pomija wersje ukryte; gdy ukryto wszystkie, gra i tak
+    # musi dać się uruchomić.
+    from backend.protons import hidden_paths
+    hidden = hidden_paths()
+    candidates = [c for c in candidates if str(c[0].resolve()) not in hidden] or candidates
     candidates.sort(key=rank)
     return candidates[0]
 
@@ -768,13 +774,19 @@ def _ensure_steam_client_running(steam_bin: str) -> None:
         logger.exception("Failed to start the Steam client")
 
 
-def instance_compat_root(game_branch: str, instance_id: str = "") -> Path:
+def instance_compat_dir(instance_id: str) -> Path:
+    """Katalog wszystkich prefiksów instancji (po jednym na wersję gry)."""
     # Registry IDs are untrusted file data; hash rather than concatenate them.
-    import hashlib
-    root = _manager_data_root() / "compatdata"
+    if not instance_id:
+        raise ValueError("instance_id is required")
+    digest = hashlib.sha256(instance_id.encode()).hexdigest()[:24]
+    return _manager_data_root() / "compatdata" / "instances" / digest
+
+
+def instance_compat_root(game_branch: str, instance_id: str = "") -> Path:
     if instance_id:
-        return root / "instances" / hashlib.sha256(instance_id.encode()).hexdigest()[:24] / game_branch
-    return root / game_branch
+        return instance_compat_dir(instance_id) / game_branch
+    return _manager_data_root() / "compatdata" / game_branch
 
 
 def game_executables(game_dir: Path) -> list[str]:
@@ -784,6 +796,107 @@ def game_executables(game_dir: Path) -> list[str]:
     return sorted((p.name for p in game_dir.iterdir()
                    if p.is_file() and p.suffix.casefold() == ".exe"
                    and not p.name.casefold().startswith("unitycrashhandler")), key=str.casefold)
+
+
+_launch_warning = ""
+
+
+def consume_launch_warning() -> str:
+    """Zwraca i czyści ostrzeżenie z ostatniego startu (np. nieudany wpis
+    domyślnych ustawień); gra mimo niego została uruchomiona."""
+    global _launch_warning
+    warning, _launch_warning = _launch_warning, ""
+    return warning
+
+
+def pending_first_start(
+    game_branch: str,
+    *,
+    proton_path: str = "",
+    executable: str = "",
+    instance_id: str = "",
+) -> bool:
+    """Czy ten start będzie najpierw wpisywał domyślne ustawienia gry (wtedy
+    trwa dłużej i nie powinien blokować interfejsu)."""
+    branch = (game_branch or "").strip()
+    if not (branch or proton_path or executable):
+        return False  # steam -applaunch: prefiks należy do Steama
+    game_dir = _manager_data_root() / "game-versions" / branch if branch else _steam_game_dir()
+    branch = branch or "steam"
+    if game_prefs.prefix_was_used(instance_compat_root(branch, instance_id)):
+        return False
+    family = game_prefs.detect_family(branch, game_dir)
+    return bool(game_prefs.build_plan(family, game_prefs.load_preferences()))
+
+
+def _apply_first_start_preferences(
+    compat_root: Path,
+    game_branch: str,
+    game_dir: Path,
+    proton: Path,
+    env: dict[str, str],
+) -> dict[str, str]:
+    """Przed pierwszym startem prefiksu wpisuje domyślne ustawienia gracza.
+    Zwraca zmienne środowiskowe do dołożenia do startu gry."""
+    global _launch_warning
+    from backend import game_settings_backup
+
+    # ustawienia przywrócone z kopii mają pierwszeństwo przed domyślnymi
+    restore = compat_root / game_settings_backup.RESTORE_FILE
+    if restore.is_file():
+        if not game_prefs.prefix_was_used(compat_root):
+            try:
+                result = subprocess.run(
+                    [str(proton), "run", "reg", "import", to_wine_path(restore)],
+                    cwd=str(compat_root), env={**env, "PROTON_LOG": "0"},
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
+                if result.returncode != 0:
+                    raise OSError(f"reg import exited with {result.returncode}")
+            except (OSError, subprocess.SubprocessError) as exc:
+                logger.exception("Could not restore game settings into %s", compat_root)
+                _launch_warning = str(exc)
+                return {}           # plik zostaje: spróbujemy przy następnym starcie
+            logger.info("Restored game settings from backup into %s", compat_root)
+            restore.unlink(missing_ok=True)
+            # Wine zapisuje user.reg z opóźnieniem, więc sprawdzenie niżej
+            # uznałoby prefiks za świeży i nadpisało przywrócone domyślnymi
+            return game_prefs.frame_rate_env(compat_root)
+        restore.unlink(missing_ok=True)
+
+    if game_prefs.prefix_was_used(compat_root):
+        return game_prefs.frame_rate_env(compat_root)
+
+    family = game_prefs.detect_family(game_branch, game_dir)
+    if family is None or not family.supported:
+        logger.info("Game defaults not applied: unsupported version %s", game_branch)
+        return {}
+    plan = game_prefs.build_plan(family, game_prefs.load_preferences())
+    if not plan:
+        return {}
+
+    if plan.values:
+        reg_file = compat_root / "modmanager-defaults.reg"
+        try:
+            reg_file.write_bytes(game_prefs.render_reg(plan.values))
+            # "run" (nie "runinprefix") sam tworzy brakujący prefiks
+            result = subprocess.run(
+                [str(proton), "run", "reg", "import", to_wine_path(reg_file)],
+                cwd=str(compat_root),
+                env={**env, "PROTON_LOG": "0"},
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=300,
+            )
+            if result.returncode != 0:
+                raise OSError(f"reg import exited with {result.returncode}")
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.exception("Could not write game defaults into %s", compat_root)
+            _launch_warning = str(exc)
+            return {}
+    game_prefs.write_marker(compat_root, plan)
+    logger.info("Game defaults written into new prefix %s: %s, DXVK_FRAME_RATE=%s",
+                compat_root, sorted(plan.values), plan.dxvk_frame_rate or "-")
+    return game_prefs.frame_rate_env(compat_root)
 
 
 def _launch_downloaded_windows_version(
@@ -887,6 +1000,15 @@ def _launch_downloaded_windows_version(
         # Wine musi wczytać natywny winhttp.dll (Doorstop) z katalogu gry
         bepinex_loader.apply_dll_override(env)
 
+    # Zmienna ustawiona przez użytkownika w jego środowisku ma pierwszeństwo.
+    for key, value in _apply_first_start_preferences(
+            compat_root, game_branch, game_dir, proton, env).items():
+        env.setdefault(key, value)
+    # Licznik klatek to nakładka launchera, nie ustawienie gry: obowiązuje
+    # przy każdym starcie, także dla instancji uruchamianych wcześniej.
+    if game_prefs.load_preferences()["gameShowFps"] == "on":
+        env.setdefault("DXVK_HUD", "fps")
+
     launch_args = build_launch_args(
         user_data_folder,
         noeos=noeos,
@@ -927,6 +1049,7 @@ def _launch_downloaded_windows_version(
             log_fh.write(
                 f"bepinex_loader: {'active (WINEDLLOVERRIDES=' + env.get('WINEDLLOVERRIDES', '') + ')' if loader_active else 'not used'}\n"
             )
+            log_fh.write(f"DXVK_FRAME_RATE: {env.get('DXVK_FRAME_RATE', 'not set')}\n")
             log_fh.write(f"command: {shlex.join(command)}\n")
             subprocess.Popen(
                 command,

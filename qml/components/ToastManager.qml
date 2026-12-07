@@ -15,11 +15,13 @@ Column {
 
     property int maxVisible: 4
 
-    function show(message, level, detail) {
+    // duration (ms) tylko dla komunikatów, na które potrzeba więcej czasu
+    function show(message, level, detail, duration) {
         toastModel.append({
             msg: String(message),
             lvl: String(level || "info"),
-            dtl: String(detail || "")
+            dtl: String(detail || ""),
+            ms: Number(duration || 5800)
         })
         while (toastModel.count > maxVisible) {
             toastModel.remove(0)
@@ -37,7 +39,10 @@ Column {
             required property string msg
             required property string lvl
             required property string dtl
+            required property int ms
             required property int index
+
+            durationMs: toastDelegate.ms
 
             message: toastDelegate.msg
             level: toastDelegate.lvl

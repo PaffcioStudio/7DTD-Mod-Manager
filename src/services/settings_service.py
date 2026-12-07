@@ -6,11 +6,16 @@ from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
+from backend import game_prefs
+from services import date_format
 from services import filesystem_service as fs
 
 DEFAULTS = {
     "language": "en",
+    "dateFormat": date_format.DEFAULT,
+    "timeFormat": date_format.DEFAULT_CLOCK,   # "24h" | "12h"
     "startMinimized": False,
+    "onGameStart": "tray",           # okno na czas gry: "tray" | "minimize" | "keep"
     "gameExecutable": "",
     "gameDirectory": "",
     "modsDirectory": "",
@@ -40,6 +45,7 @@ DEFAULTS = {
     "sidebarToolsExpanded": False,  # sidebar: Profiles / Backups / Updates
     "loggingEnabled": False,
     "debugMode": False,
+    **game_prefs.DEFAULTS,           # domyślne ustawienia gry dla nowych instancji
 }
 
 
@@ -54,7 +60,9 @@ class SettingsService(QObject):
 
     # forward declarations of per-property signals
     languageChanged = Signal()
+    dateFormatChanged = Signal()
     startMinimizedChanged = Signal()
+    onGameStartChanged = Signal()
     gameExecutableChanged = Signal()
     gameDirectoryChanged = Signal()
     modsDirectoryChanged = Signal()
@@ -76,6 +84,7 @@ class SettingsService(QObject):
     sidebarGroupsChanged = Signal()
     loggingEnabledChanged = Signal()
     debugModeChanged = Signal()
+    gameDefaultsChanged = Signal()
 
     def __init__(self, parent=None, *, persist: bool = True) -> None:
         super().__init__(parent)
@@ -84,6 +93,8 @@ class SettingsService(QObject):
         self._file: Path = fs.settings_path()
         self._values: dict = dict(DEFAULTS)
         self._session_language = ""
+        self._session_theme = ""
+        self._session_accent = ""
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(250)
@@ -109,6 +120,8 @@ class SettingsService(QObject):
         if self._values.get("language") not in ("pl", "en"):
             self._values["language"] = "en"
             self._save_timer.start()          # persist the fix right away
+        date_format.set_current(self._values.get("dateFormat", ""))
+        date_format.set_clock(self._values.get("timeFormat", ""))
         # sane defaults for derived paths
         if self._values.get("autoCleanDownloads") not in ("never", "24h", "7d"):
             self._values["autoCleanDownloads"] = "never"
@@ -167,6 +180,18 @@ class SettingsService(QObject):
     # ------------------------------------------------------------------ #
     # properties
     # ------------------------------------------------------------------ #
+    def set_session_accent(self, value: str) -> None:
+        """Kolor akcentu tylko dla tego procesu (zrzuty ekranu), bez zapisu."""
+        if len(value) == 7 and value.startswith("#"):
+            self._session_accent = value
+            self.accentColorChanged.emit()
+
+    def set_session_theme(self, value: str) -> None:
+        """Motyw tylko dla tego procesu (zrzuty ekranu), bez zapisu."""
+        if value in ("dark", "light", "stalker", "stalker-light"):
+            self._session_theme = value
+            self.themeModeChanged.emit()
+
     def set_session_language(self, value: str) -> None:
         """Override language for this process without writing settings.json."""
         if value in ("en", "pl"):
@@ -181,6 +206,44 @@ class SettingsService(QObject):
     def language(self, value: str) -> None:
         value = "en" if str(value) == "en" else "pl"
         self._set("language", value, self.languageChanged)
+
+    @Property(str, notify=dateFormatChanged)
+    def dateFormat(self) -> str:
+        return date_format.normalize(self._get("dateFormat"))
+
+    @dateFormat.setter
+    def dateFormat(self, value: str) -> None:
+        value = date_format.normalize(str(value))
+        date_format.set_current(value)      # najpierw: słuchacze sygnału formatują
+        self._set("dateFormat", value, self.dateFormatChanged)
+
+    @Property(str, notify=dateFormatChanged)
+    def datePattern(self) -> str:
+        return date_format.qt_pattern(self.dateFormat)
+
+    @Property(str, notify=dateFormatChanged)
+    def timeFormat(self) -> str:
+        return date_format.normalize_clock(self._get("timeFormat"))
+
+    @timeFormat.setter
+    def timeFormat(self, value: str) -> None:
+        value = date_format.normalize_clock(str(value))
+        date_format.set_clock(value)
+        self._set("timeFormat", value, self.dateFormatChanged)
+
+    @Property(str, notify=dateFormatChanged)
+    def timePattern(self) -> str:
+        return date_format.qt_time_pattern(self.timeFormat)
+
+    @Property(str, notify=onGameStartChanged)
+    def onGameStart(self) -> str:
+        value = self._get("onGameStart")
+        return value if value in ("tray", "minimize", "keep") else "tray"
+
+    @onGameStart.setter
+    def onGameStart(self, value: str) -> None:
+        if value in ("tray", "minimize", "keep"):
+            self._set("onGameStart", value, self.onGameStartChanged)
 
     @Property(bool, notify=startMinimizedChanged)
     def startMinimized(self) -> bool:
@@ -378,7 +441,7 @@ class SettingsService(QObject):
 
     @Property(str, notify=themeModeChanged)
     def themeMode(self) -> str:
-        return str(self._get("themeMode"))
+        return self._session_theme or str(self._get("themeMode"))
 
     @themeMode.setter
     def themeMode(self, value: str) -> None:
@@ -388,7 +451,7 @@ class SettingsService(QObject):
 
     @Property(str, notify=accentColorChanged)
     def accentColor(self) -> str:
-        return self._get("accentColor")
+        return self._session_accent or self._get("accentColor")
 
     @accentColor.setter
     def accentColor(self, value: str) -> None:
@@ -443,6 +506,126 @@ class SettingsService(QObject):
     def debugMode(self, value: bool) -> None:
         self._set("debugMode", value, self.debugModeChanged)
 
+    @Property(str, notify=gameDefaultsChanged)
+    def gameVsync(self) -> str:
+        return game_prefs.normalize("gameVsync", self._get("gameVsync"))
+
+    @gameVsync.setter
+    def gameVsync(self, value: str) -> None:
+        self._set("gameVsync", game_prefs.normalize("gameVsync", value), self.gameDefaultsChanged)
+
+    @Property(str, notify=gameDefaultsChanged)
+    def gameFpsLimit(self) -> str:
+        return game_prefs.normalize("gameFpsLimit", self._get("gameFpsLimit"))
+
+    @gameFpsLimit.setter
+    def gameFpsLimit(self, value: str) -> None:
+        self._set("gameFpsLimit", game_prefs.normalize("gameFpsLimit", value), self.gameDefaultsChanged)
+
+    @Property(str, notify=gameDefaultsChanged)
+    def gameTemperature(self) -> str:
+        return game_prefs.normalize("gameTemperature", self._get("gameTemperature"))
+
+    @gameTemperature.setter
+    def gameTemperature(self, value: str) -> None:
+        self._set("gameTemperature", game_prefs.normalize("gameTemperature", value), self.gameDefaultsChanged)
+
+    @Property(str, notify=gameDefaultsChanged)
+    def gameVoiceChat(self) -> str:
+        return game_prefs.normalize("gameVoiceChat", self._get("gameVoiceChat"))
+
+    @gameVoiceChat.setter
+    def gameVoiceChat(self, value: str) -> None:
+        self._set("gameVoiceChat", game_prefs.normalize("gameVoiceChat", value), self.gameDefaultsChanged)
+
+    @Property(str, notify=gameDefaultsChanged)
+    def gameDiscord(self) -> str:
+        return game_prefs.normalize("gameDiscord", self._get("gameDiscord"))
+
+    @gameDiscord.setter
+    def gameDiscord(self, value: str) -> None:
+        self._set("gameDiscord", game_prefs.normalize("gameDiscord", value), self.gameDefaultsChanged)
+
+    @Property(str, notify=gameDefaultsChanged)
+    def gameGraphics(self) -> str:
+        return game_prefs.normalize("gameGraphics", self._get("gameGraphics"))
+
+    @gameGraphics.setter
+    def gameGraphics(self, value: str) -> None:
+        self._set("gameGraphics", game_prefs.normalize("gameGraphics", value), self.gameDefaultsChanged)
+
+    @Property(str, notify=gameDefaultsChanged)
+    def gameAcceptEula(self) -> str:
+        return game_prefs.normalize("gameAcceptEula", self._get("gameAcceptEula"))
+
+    @gameAcceptEula.setter
+    def gameAcceptEula(self, value: str) -> None:
+        self._set("gameAcceptEula", game_prefs.normalize("gameAcceptEula", value), self.gameDefaultsChanged)
+
+    @Property(str, notify=gameDefaultsChanged)
+    def gameShowFps(self) -> str:
+        return game_prefs.normalize("gameShowFps", self._get("gameShowFps"))
+
+    @gameShowFps.setter
+    def gameShowFps(self, value: str) -> None:
+        self._set("gameShowFps", game_prefs.normalize("gameShowFps", value), self.gameDefaultsChanged)
+
+    @Property(str, notify=gameDefaultsChanged)
+    def gameFov(self) -> str:
+        return game_prefs.normalize("gameFov", self._get("gameFov"))
+
+    @gameFov.setter
+    def gameFov(self, value: str) -> None:
+        self._set("gameFov", game_prefs.normalize("gameFov", value), self.gameDefaultsChanged)
+
+    @Property(str, notify=gameDefaultsChanged)
+    def gameVolume(self) -> str:
+        return game_prefs.normalize("gameVolume", self._get("gameVolume"))
+
+    @gameVolume.setter
+    def gameVolume(self, value: str) -> None:
+        self._set("gameVolume", game_prefs.normalize("gameVolume", value), self.gameDefaultsChanged)
+
+    @Property(str, notify=gameDefaultsChanged)
+    def gameMusic(self) -> str:
+        return game_prefs.normalize("gameMusic", self._get("gameMusic"))
+
+    @gameMusic.setter
+    def gameMusic(self, value: str) -> None:
+        self._set("gameMusic", game_prefs.normalize("gameMusic", value), self.gameDefaultsChanged)
+
+    @Property(str, notify=gameDefaultsChanged)
+    def gameMenuMusic(self) -> str:
+        return game_prefs.normalize("gameMenuMusic", self._get("gameMenuMusic"))
+
+    @gameMenuMusic.setter
+    def gameMenuMusic(self, value: str) -> None:
+        self._set("gameMenuMusic", game_prefs.normalize("gameMenuMusic", value), self.gameDefaultsChanged)
+
+    @Property(str, notify=gameDefaultsChanged)
+    def gameMouseSensitivity(self) -> str:
+        return game_prefs.normalize("gameMouseSensitivity", self._get("gameMouseSensitivity"))
+
+    @gameMouseSensitivity.setter
+    def gameMouseSensitivity(self, value: str) -> None:
+        self._set("gameMouseSensitivity", game_prefs.normalize("gameMouseSensitivity", value), self.gameDefaultsChanged)
+
+    @Property(str, notify=gameDefaultsChanged)
+    def gameInvertMouse(self) -> str:
+        return game_prefs.normalize("gameInvertMouse", self._get("gameInvertMouse"))
+
+    @gameInvertMouse.setter
+    def gameInvertMouse(self, value: str) -> None:
+        self._set("gameInvertMouse", game_prefs.normalize("gameInvertMouse", value), self.gameDefaultsChanged)
+
+    @Property(str, notify=gameDefaultsChanged)
+    def gameSubtitles(self) -> str:
+        return game_prefs.normalize("gameSubtitles", self._get("gameSubtitles"))
+
+    @gameSubtitles.setter
+    def gameSubtitles(self, value: str) -> None:
+        self._set("gameSubtitles", game_prefs.normalize("gameSubtitles", value), self.gameDefaultsChanged)
+
     # ------------------------------------------------------------------ #
     @Property(str, constant=True)
     def configPath(self) -> str:
@@ -466,7 +649,7 @@ class SettingsService(QObject):
                        self.uiScaleChanged, self.animationsEnabledChanged,
                        self.heroRotationEnabledChanged, self.customWindowFrameChanged,
                        self.loggingEnabledChanged,
-                       self.debugModeChanged):
+                       self.debugModeChanged, self.gameDefaultsChanged):
             signal.emit()
         self._save_timer.start()
 

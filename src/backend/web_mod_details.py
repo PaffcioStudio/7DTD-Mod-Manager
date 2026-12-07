@@ -11,6 +11,8 @@ ten identyfikator z powrotem do Downloads.startModDownloadWithFile.
 """
 from __future__ import annotations
 
+import re
+
 import logging
 import threading
 import time
@@ -18,15 +20,27 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import Property, QObject, Signal, Slot, Qt
 
+from services.markdown_text import spaced_markdown
 from backend.scraper_client import SevenDaysModsClient
 from services.i18n_message import message as i18n_message
 from models.mod import human_size
+from datetime import date
+
+from services import date_format
 
 logger = logging.getLogger(__name__)
 
 _TTL_SECONDS = 600
 _cache: dict[str, tuple[float, dict]] = {}
 _lock = threading.Lock()
+
+
+def _changelog_date(value: str) -> str:
+    """"2026-12-07..." w formacie z Ustawień; inne zapisy bez zmian."""
+    try:
+        return date_format.format_date(date.fromisoformat(value[:10]))
+    except ValueError:
+        return value[:10]
 
 
 @dataclass(slots=True)
@@ -168,7 +182,7 @@ def _map_details(slug: str, meta: dict) -> dict:
         "title": meta.get("title") or slug,
         "author": meta.get("author") or i18n_message("common.unknown"),
         "summary": meta.get("summary") or "",
-        "description": meta.get("description") or "",
+        "description": spaced_markdown(meta.get("description") or ""),
         "version": meta.get("current_version") or "",
         "categories": ", ".join(meta.get("categories") or []),
         "gameVersions": ", ".join(meta.get("game_versions") or []),
@@ -180,7 +194,7 @@ def _map_details(slug: str, meta: dict) -> dict:
         "changelog": [
             {
                 "version": str(c.get("version") or ""),
-                "date": str(c.get("date") or "")[:10],
+                "date": _changelog_date(str(c.get("date") or "")),
                 "changelog": str(c.get("changelog") or ""),
             }
             for c in (meta.get("changelog") or [])[:8]

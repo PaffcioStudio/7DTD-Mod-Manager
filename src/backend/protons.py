@@ -12,11 +12,15 @@ import threading
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import requests
 from PySide6.QtCore import QObject, Property, Signal, Slot
 
+from services import date_format
+from services import filesystem_service as fs
+from services.friendly_error import friendly_error
 from backend import game_process
 from services.i18n_message import message
 
@@ -95,6 +99,76 @@ def managed_root() -> Path:
     return game_process._manager_data_root() / 'protons'
 
 
+def _hidden_file() -> Path:
+    return game_process._manager_data_root() / 'proton-hidden.json'
+
+
+def hidden_paths() -> set[str]:
+    """Wersje ukryte przez użytkownika: bez propozycji, ale nadal działające
+    w instancjach, które mają je jawnie wybrane. Niczego nie usuwa z dysku."""
+    data = fs.read_json(_hidden_file(), {})
+    items = data.get('paths') if isinstance(data, dict) else None
+    return {str(p) for p in items} if isinstance(items, list) else set()
+
+
+def set_hidden(path: str, hidden: bool) -> None:
+    paths = hidden_paths()
+    paths.add(path) if hidden else paths.discard(path)
+    fs.write_json(_hidden_file(), {'paths': sorted(paths)})
+
+
+def _seen_file() -> Path:
+    return game_process._manager_data_root() / 'proton-seen.json'
+
+
+def seen_release() -> str:
+    """Najnowsze wydanie, które użytkownik widział w zakładce Proton."""
+    data = fs.read_json(_seen_file(), {})
+    return str(data.get('latest') or '') if isinstance(data, dict) else ''
+
+
+def release_is_news(latest: str, seen: str, installed_names) -> bool:
+    # foldery nowszych wydań mają dopisek architektury, tagi na GitHubie nie
+    installed = {name.removesuffix('-x86_64') for name in installed_names}
+    return bool(latest) and latest != seen and latest not in installed
+
+
+CATALOG_TTL = 6 * 3600   # GitHub bez logowania daje 60 zapytań na godzinę
+
+
+def _catalog_file() -> Path:
+    return game_process._manager_data_root() / 'proton-catalog.json'
+
+
+def cached_catalog() -> tuple[list, float]:
+    """Ostatnia pobrana lista wydań i chwila jej pobrania."""
+    data = fs.read_json(_catalog_file(), {})
+    if not isinstance(data, dict) or not isinstance(data.get('releases'), list):
+        return [], 0.0
+    return data['releases'], float(data.get('checked_at') or 0)
+
+
+def fetch_catalog() -> list:
+    """Pełna lista wydań z GitHuba; udany wynik zostaje na dysku."""
+    with requests.get(RELEASES_URL, params={'per_page': 100}, timeout=(15, 30)) as response:
+        if response.status_code in (403, 429) and response.headers.get('X-RateLimit-Remaining') == '0':
+            raise RateLimited(float(response.headers.get('X-RateLimit-Reset') or 0))
+        response.raise_for_status()
+        catalog = release_catalog(response.json())
+    if catalog:
+        fs.write_json(_catalog_file(), {'checked_at': time.time(), 'releases': catalog})
+    return catalog
+
+
+def transfer_text(percent: float, total: int, speed: float) -> str:
+    """"284 MB z 571 MB · 42.0 MB/s" (bez prędkości, gdy jeszcze nieznana)."""
+    if total <= 0:
+        return ''
+    mb = 1048576
+    text = f"{percent * total / 100 / mb:.0f} / {total / mb:.0f} MB"
+    return f"{text} · {speed / mb:.1f} MB/s" if speed > 0 else text
+
+
 def installed_protons() -> list[dict]:
     entries = []
     seen = set()
@@ -110,6 +184,7 @@ def installed_protons() -> list[dict]:
     if root.is_dir():
         entries.extend((child, None, True) for child in sorted(root.iterdir()) if not child.name.startswith('.'))
     result = []
+    hidden = hidden_paths()
     for child, library, managed in entries:
         proton = child / 'proton'
         if not proton.is_file() or not os.access(proton, os.X_OK):
@@ -118,8 +193,27 @@ def installed_protons() -> list[dict]:
         if path in seen:
             continue
         seen.add(path)
-        result.append({'name': child.name, 'path': path, 'library': str(library) if library else '', 'managed': managed})
+        result.append({'name': child.name, 'path': path, 'library': str(library) if library else '',
+                       'managed': managed, 'hidden': path in hidden})
     return sorted(result, key=lambda item: item['name'].casefold())
+
+
+def annotate_usage(versions: list[dict], instances=None, automatic=None) -> list[dict]:
+    """Dopisuje, które instancje korzystają z każdej wersji: jawnie ('users')
+    i przez "Automatycznie" ('autoUsers'). Instancje bez wersji gry startują
+    przez Steam, więc Protonem zarządza dla nich klient Steam."""
+    if instances is None:
+        from backend.instances import load_instances
+        instances = load_instances()
+    if automatic is None:
+        found = game_process.find_proton()[0]
+        automatic = str(found.resolve()) if found else ''
+    for item in versions:
+        item['users'] = [i.name for i in instances
+                         if i.proton_path and str(Path(i.proton_path).expanduser().resolve()) == item['path']]
+        item['autoUsers'] = ([i.name for i in instances if not i.proton_path and i.game_branch]
+                             if item['path'] == automatic else [])
+    return versions
 
 
 def resolve_proton(selection: str = '') -> tuple[Path | None, Path | None]:
@@ -151,6 +245,12 @@ def release_catalog(payload: list) -> list[dict]:
 
 class Cancelled(Exception):
     pass
+
+
+class RateLimited(Exception):
+    def __init__(self, reset: float = 0.0):
+        super().__init__('GitHub rate limit')
+        self.reset = reset
 
 
 def install_release(release: dict, cancel: threading.Event, progress, phase, session=None) -> Path:
@@ -230,6 +330,11 @@ class ProtonManager(QObject):
         self._worker = None
         self._event.connect(self._receive)
         self._refresh_serial = 0
+        self._latest_release = ''
+        self._transfer = ''
+        self._total_bytes = 0
+        self._speed_mark = None        # (czas, bajty) do liczenia prędkości
+        self._speed = 0.0
         self.refreshInstalled()
 
     @Property('QVariantList', notify=changed)
@@ -241,8 +346,50 @@ class ProtonManager(QObject):
     @Property(bool, notify=changed)
     def busy(self): return self._busy
 
+    @Property(bool, notify=changed)
+    def hasNews(self):
+        """Pomarańczowa kropka: nowe wydanie, którego użytkownik nie widział."""
+        return release_is_news(self._latest_release, seen_release(),
+                               (item['name'] for item in self._installed))
+
+    @Slot()
+    def markNewsSeen(self):
+        if self._latest_release and self._latest_release != seen_release():
+            fs.write_json(_seen_file(), {'latest': self._latest_release})
+            self.changed.emit()
+
+    @Slot()
+    def checkForNews(self):
+        """Cicha kontrola przy starcie: bez paska postępu i komunikatów."""
+        def fetch():
+            catalog, checked_at = cached_catalog()
+            if time.time() - checked_at >= CATALOG_TTL:
+                try:
+                    catalog = fetch_catalog() or catalog
+                except Exception as exc:  # noqa: BLE001 - brak sieci to nie błąd
+                    logger.info('Proton release check skipped: %s', exc)
+            if catalog:
+                self._event.emit('latest', catalog[0]['name'])
+        threading.Thread(target=fetch, daemon=True, name='ProtonNews').start()
+
     @Property(float, notify=progressChanged)
     def progress(self): return self._progress
+
+    @Property(str, notify=progressChanged)
+    def transfer(self): return self._transfer
+
+    def _update_transfer(self):
+        """Pobrane / całość i prędkość, tylko w trakcie samego pobierania."""
+        if not self._total_bytes or self._progress >= 100:
+            self._transfer = ''
+            return
+        now, received = time.monotonic(), self._progress * self._total_bytes / 100
+        if self._speed_mark is None:
+            self._speed_mark = (now, received)
+        elif now - self._speed_mark[0] >= 0.8:
+            self._speed = max(0.0, (received - self._speed_mark[1]) / (now - self._speed_mark[0]))
+            self._speed_mark = (now, received)
+        self._transfer = transfer_text(self._progress, self._total_bytes, self._speed)
 
     @Property(str, notify=statusChanged)
     def status(self): return self._status
@@ -255,11 +402,21 @@ class ProtonManager(QObject):
         if kind == 'progress':
             if value != self._progress:
                 self._progress = value
+                self._update_transfer()
                 self.progressChanged.emit()
             return
+        if kind == 'notice':
+            self._status = message(value[0], value[1])
+            self.statusChanged.emit()
+            return
         if kind in ('status', 'error'):
-            new_status = (message(value) if kind == 'status'
-                          else message('protons.error', {'error': str(value)}))
+            if kind == 'status':
+                new_status = message(value)
+            else:
+                # znane błędy sieci i dysku mają gotowy polski opis
+                explained = friendly_error(str(value))
+                new_status = (explained if explained != str(value)
+                              else message('protons.error', {'error': str(value)}))
             if new_status != self._status:
                 self._status = new_status
                 self.statusChanged.emit()
@@ -271,9 +428,15 @@ class ProtonManager(QObject):
             self._installed = versions
         elif kind == 'catalog':
             self._available = value
+            if value:
+                self._latest_release = value[0]['name']
+        elif kind == 'latest':
+            self._latest_release = value
         elif kind == 'done':
             self._busy = False
             self._active_name = ''
+            self._total_bytes, self._transfer = 0, ''
+            self.progressChanged.emit()
             # Results were collected in the worker, not on Qt's GUI thread.
             self._refresh_serial += 1
             if value is not None:
@@ -303,7 +466,7 @@ class ProtonManager(QObject):
                 self._event.emit('error', str(exc))
             finally:
                 try:
-                    versions = installed_protons()
+                    versions = annotate_usage(installed_protons())
                 except Exception:
                     logger.exception('Could not refresh installed Proton versions')
                     versions = None
@@ -317,7 +480,7 @@ class ProtonManager(QObject):
         serial = self._refresh_serial
         def scan():
             try:
-                versions = installed_protons()
+                versions = annotate_usage(installed_protons())
             except Exception:
                 logger.exception('Could not scan installed Proton versions')
                 return
@@ -328,9 +491,22 @@ class ProtonManager(QObject):
     def refreshAvailable(self):
         def fetch():
             self._event.emit('status', 'protons.loading')
-            with requests.get(RELEASES_URL, params={'per_page': 100}, timeout=(15, 30)) as response:
-                response.raise_for_status()
-                catalog = release_catalog(response.json())
+            try:
+                catalog = fetch_catalog()
+            except (RateLimited, requests.RequestException) as exc:
+                cached, checked_at = cached_catalog()
+                if cached:
+                    self._event.emit('catalog', cached)
+                limited = isinstance(exc, RateLimited)
+                key = ('protons.rateLimited' if limited else 'protons.offline')
+                values = {'time': date_format.format_datetime(
+                    datetime.fromtimestamp(exc.reset)) if limited and exc.reset else '?'}
+                if cached:
+                    values['cached'] = date_format.format_datetime(datetime.fromtimestamp(checked_at))
+                    key += '.cached'
+                logger.warning('Proton release list not refreshed: %s', exc)
+                self._event.emit('notice', (key, values))
+                return
             if self._cancel.is_set(): raise Cancelled()
             self._event.emit('catalog', catalog)
             self._event.emit('status', 'protons.ready')
@@ -340,12 +516,20 @@ class ProtonManager(QObject):
     def download(self, name):
         release = next((item for item in self._available if item['name'] == name), None)
         if release:
+            if not self._busy:
+                self._total_bytes = int(release.get('size') or 0)
+                self._speed, self._speed_mark, self._transfer = 0.0, None, ''
             def install():
                 smooth_progress = ProgressLimiter(lambda p: self._event.emit('progress', p))
                 install_release(release, self._cancel, smooth_progress,
                                 lambda key: self._event.emit('status', key))
                 self._event.emit('status', 'protons.installedSuccess')
             self._start(install, name)
+
+    @Slot(str, bool)
+    def setHidden(self, path, hidden):
+        set_hidden(path, hidden)
+        self.refreshInstalled()
 
     @Slot()
     def cancel(self): self._cancel.set()

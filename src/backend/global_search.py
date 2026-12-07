@@ -22,8 +22,13 @@ class GlobalSearchManager(QObject):
     changed = Signal()
     resultOpened = Signal(str, str, str)  # kind, id, title
 
-    def __init__(self, mods, profiles, parent=None) -> None:
+    def __init__(self, mods, profiles, parent=None, *, modpacks=None,
+                 game_profiles=None, game_versions=None, protons=None) -> None:
         super().__init__(parent)
+        self._modpacks = modpacks
+        self._game_profiles = game_profiles
+        self._game_versions = game_versions
+        self._protons = protons
         self._mods = mods
         self._profiles = profiles
         self._query = ""
@@ -158,7 +163,33 @@ class GlobalSearchManager(QObject):
             if len(instances) >= 6:
                 break
 
-        return mods + instances
+        return instances + self._other_results(needle) + mods
+
+    def _other_results(self, needle: str) -> list[dict]:
+        """Kopie zapasowe, profile gry, pobrane wersje i Protony."""
+        found: list[dict] = []
+
+        def add(kind, section, icon, entries) -> None:
+            hits = [(i, t, s) for i, t, s in entries if needle in f"{t} {s}".casefold()]
+            found.extend({"kind": kind, "sectionKey": section, "id": i, "title": t,
+                          "subtitle": s, "subtitleKey": "", "icon": icon} for i, t, s in hits[:4])
+
+        names = getattr(self._modpacks, "backupNames", None) or []
+        ids = getattr(self._modpacks, "backedUpIds", None) or []
+        add("backup", "nav.backups", "backpack", [(i, n, "") for i, n in zip(ids, names)])
+
+        model = getattr(self._game_profiles, "model", None)
+        add("gameProfile", "nav.gameProfiles", "file-text",
+            [(p.profile_id, p.name, "") for p in getattr(model, "items", [])])
+
+        add("gameVersion", "nav.steamReleases", "download",
+            [(v["branch"], v["branch"], v.get("game_version", ""))
+             for v in (getattr(self._game_versions, "versions", None) or []) if v.get("installed")])
+
+        add("proton", "nav.protons", "terminal",
+            [(p.get("name", ""), p.get("name", ""), "")
+             for p in (getattr(self._protons, "installed", None) or [])])
+        return found
 
     def _start_pending_from_timer(self) -> None:
         if self._closed or self._thread is not None or not self._pending_query:
@@ -219,9 +250,8 @@ class GlobalSearchManager(QObject):
                         "subtitle": " · ".join(part for part in (author, versions) if part),
                         "icon": "globe",
                     })
-            mods = [r for r in current if r.get("kind") == "mod"]
-            instances = [r for r in current if r.get("kind") == "instance"]
-            self._results = mods + discover_results + instances
+            # najpierw to, co jest w programie, na końcu strona z modami
+            self._results = current + discover_results
             if error.startswith("__I18N__:"):
                 self._error = ""
                 self._errorKey = error.split(":", 1)[1]

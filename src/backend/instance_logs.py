@@ -9,6 +9,7 @@ from PySide6.QtGui import QDesktopServices
 
 from backend import game_process
 from backend.instances import find_instance, load_instances
+from services import date_format
 
 
 def collect_logs(instance) -> list[dict]:
@@ -38,7 +39,7 @@ def collect_logs(instance) -> list[dict]:
             except OSError:
                 continue
             found[path] = {'name': file.name, 'path': path, 'kind': kind,
-                           'date': datetime.fromtimestamp(stat.st_mtime).strftime('%Y-%m-%d %H:%M:%S'),
+                           'date': date_format.format_datetime(datetime.fromtimestamp(stat.st_mtime), seconds=True),
                            'size': stat.st_size, 'mtime': stat.st_mtime,
                            'text': file.suffix.casefold() not in {'.dmp', '.mdmp'}}
     return sorted(found.values(), key=lambda item: item['mtime'], reverse=True)[:200]

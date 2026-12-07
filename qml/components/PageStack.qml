@@ -7,6 +7,9 @@ Item {
     id: root
 
     property int currentIndex: 0
+    // blokada przechodzenia między zakładkami (trwa kopia zapasowa)
+    property bool locked: false
+    signal blocked()
 
     readonly property string currentPage: {
         if (currentIndex >= 0 && currentIndex < children.length && children[currentIndex])
@@ -19,6 +22,10 @@ Item {
             const child = children[i]
             if (child && child.pageName === name) {
                 if (i !== currentIndex) {
+                    if (locked) {
+                        blocked()
+                        return false
+                    }
                     currentIndex = i
                     _apply()
                 }

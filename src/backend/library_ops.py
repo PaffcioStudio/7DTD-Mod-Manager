@@ -23,6 +23,8 @@ z kontraktem workerów (zob. fileops.py).
 """
 from __future__ import annotations
 
+import logging
+import shutil
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -32,6 +34,7 @@ from typing import Optional
 
 from services.i18n_message import message as i18n_message
 
+from backend import library_previous
 from backend.fileops import (
     OperationCancelled,
     ProgressCallback,
@@ -53,6 +56,9 @@ from backend.library import (
 from backend.modinfo import find_modinfo, parse_modinfo
 from services import install_log
 from services import filesystem_service as fs
+
+
+logger = logging.getLogger(__name__)
 
 
 class LibraryOperationError(Exception):
@@ -418,6 +424,8 @@ def remove_mods_from_library(
                 activation.remove_library_id(entry_.library_id)
             save_library_entries(remaining_entries)
             save_activation_state(activation)
+        for entry_ in removed:
+            library_previous.forget(entry_.library_id)
     if progress_cb:
         progress_cb(len(to_delete), len(to_delete), i18n_message("fileops.done"))
     return removed, errors
@@ -590,7 +598,12 @@ def update_entry_content(
             # tuż po target.rename(old) skasowałoby oryginalnego moda)
             _restore_after_failed_update(staged, old, target)
             raise
-        _fs_safe_rmtree(old)
+        # stara zawartość zostaje, żeby dało się wrócić po złej aktualizacji
+        if old.exists():
+            try:
+                library_previous.store(library_id, old, entry.version)
+            except OSError as exc:
+                logger.warning("Could not keep the previous version of %s: %s", entry.folder_name, exc)
 
         data = parse_modinfo(find_modinfo(target))
         entry.display_name = data.get("display_name", entry.display_name)
@@ -601,6 +614,50 @@ def update_entry_content(
         entry.content_hash = new_hash
         save_library_entries(entries)
         return entry, True
+
+
+def restore_previous_version(library_id: str) -> LibraryModEntry:
+    """Wraca do wersji sprzed ostatniej aktualizacji. Bieżąca zajmuje jej
+    miejsce, więc drugie przywrócenie cofa operację. library_id, folder
+    i aktywacja zostają bez zmian."""
+    root = fs.library_root()
+    with library.LIBRARY_LOCK:
+        entries = load_library_entries()
+        entry = library.find_by_library_id(entries, library_id)
+        if entry is None:
+            raise KeyError(i18n_message("library.error.entryMissing", {"id": library_id}))
+        previous = library_previous.files(library_id)
+        if not previous.is_dir() or find_modinfo(previous) is None:
+            raise LibraryOperationError(i18n_message("library.error.noPrevious", {"title": entry.title}))
+
+        target = root / entry.folder_name
+        staged = root / f".update-{entry.folder_name}.new"
+        old = root / f".update-{entry.folder_name}.old"
+        _fs_safe_rmtree(staged)
+        _fs_safe_rmtree(old)
+        # kopia, nie przeniesienie: przy awarii zachowana wersja nie ginie
+        shutil.copytree(previous, staged, symlinks=True)
+        try:
+            if target.exists():
+                target.rename(old)
+            staged.rename(target)
+        except Exception:
+            _restore_after_failed_update(staged, old, target)
+            raise
+        if old.exists():
+            library_previous.store(library_id, old, entry.version)
+        else:
+            library_previous.forget(library_id)
+
+        data = parse_modinfo(find_modinfo(target))
+        entry.display_name = data.get("display_name", entry.display_name)
+        entry.mod_name = data.get("mod_name", entry.mod_name)
+        entry.author = data.get("author", entry.author)
+        entry.version = data.get("version", entry.version)
+        entry.description = data.get("description", entry.description)
+        entry.content_hash = compute_content_hash(target)
+        save_library_entries(entries)
+        return entry
 
 
 def _restore_after_failed_update(staged: Path, old: Path, target: Path) -> None:

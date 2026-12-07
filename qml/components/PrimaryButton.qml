@@ -53,7 +53,8 @@ Item {
             size: root.large ? 18 : 16
             tint: root.disabled ? Theme.textMuted : Theme.accentForeground
             visible: root.icon !== ""
-            rotation: root.spin
+            // kręcą się tylko ikony okrężne; strzałka pobierania czy ptaszek nie
+            rotation: root.icon === "refresh-cw" || root.icon === "rotate-ccw" ? root.spin : 0
             anchors.verticalCenter: parent.verticalCenter
         }
 

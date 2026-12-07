@@ -13,6 +13,7 @@ Item {
     signal toggleRequested(bool enabled)
     signal uninstallRequested()
     signal openFolderRequested()
+    signal restoreRequested(string version)
 
     property string modId: ""
     property string name: ""
@@ -21,6 +22,12 @@ Item {
     property string newVersion: ""
     property string author: ""
     property string source: ""
+    // źródło ma rzucać się w oczy: ręczny import i Odkrywaj w różnych kolorach
+    readonly property color sourceColor: source.indexOf("web:") === 0 ? Theme.info
+        : source === "import" || source === "orphan" ? Theme.accent : Theme.textSecondary
+    function escapeStyled(value) {
+        return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    }
     readonly property string sourceLabel: source.indexOf("web:") === 0
         ? I18n.t("mod.source.discover")
         : source === "modpack" ? I18n.t("mod.source.url")
@@ -124,7 +131,8 @@ Item {
                 anchors.centerIn: parent
                 name: Theme.catIcon(card.category)
                 tint: card.catColor
-                size: 25
+                // parzysty rozmiar w parzystej ramce (56) = środek co do piksela
+                size: 24
             }
         }
 
@@ -226,16 +234,17 @@ Item {
 
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.StyledText
                 text: I18n.format("mod.card.meta", {
-                    author: card.author,
+                    author: card.escapeStyled(card.author),
                     updatedAgo: card.updatedAgo,
-                    category: card.sourceLabel,
+                    category: "<font color=\"" + card.sourceColor + "\"><b>" + card.sourceLabel + "</b></font>",
                     gameSuffix: card.gameVersion !== "" ? "  ·  " + I18n.format("mod.card.gameSuffix", {gameVersion: card.gameVersion.toUpperCase()}) : ""
                 })
                 color: Theme.textMuted
                 font.pixelSize: Typography.caption
                 font.family: Theme.fontFamily
-                elide: Text.ElideMiddle
+                elide: Text.ElideRight
             }
 
             Text {
@@ -393,10 +402,32 @@ Item {
                 Layout.alignment: Qt.AlignRight
                 spacing: 8
 
+                // tylko po aktualizacji: powrót do poprzedniej wersji
+                SecondaryButton {
+                    readonly property string previous: (Mods.previousVersions || {})[card.modId] || ""
+                    visible: previous !== ""
+                    text: I18n.format("mod.card.restore", {version: previous})
+                    icon: "rotate-ccw"
+                    compact: true
+                    enabled: !Game.isRunning
+                    onClicked: card.restoreRequested(previous)
+                }
+
                 SecondaryButton {
                     text: I18n.t("mod.card.details")
                     compact: true
                     onClicked: card.detailsClicked()
+                }
+
+                IconButton {
+                    readonly property bool favorite: (Mods.favoriteIds || []).indexOf(card.modId) >= 0
+                    icon: favorite ? "star-filled" : "star"
+                    tint: favorite ? Theme.accent : Theme.textMuted
+                    hoverTint: Theme.accent
+                    buttonSize: 28
+                    iconSize: 14
+                    tooltip: I18n.t(favorite ? "mods.favorite.remove" : "mods.favorite.add")
+                    onClicked: Mods.toggleFavorite(card.modId)
                 }
 
                 ToggleSwitch {

@@ -13,6 +13,8 @@ Item {
     property string activePage: "dashboard"
     property int updatesCount: 0
     property int downloadsActive: 0
+    property int gameUpdatesCount: 0     // wydania Steam z nowszą kompilacją
+    property bool protonNews: false      // nowy GE-Proton, jeszcze nieoglądany
     property bool titleBarDragEnabled: true
 
     // Screenshots render a deterministic layout using local state. This never
@@ -34,8 +36,8 @@ Item {
         { page: "downloads", key: "nav.downloads", icon: "download", badge: "dot" }
     ]
     readonly property var gameItems: [
-        { page: "steam_releases", key: "nav.steamReleases", icon: "download", badge: "none" },
-        { page: "protons", key: "nav.protons", icon: "terminal", badge: "none" }
+        { page: "steam_releases", key: "nav.steamReleases", icon: "download", badge: "games" },
+        { page: "protons", key: "nav.protons", icon: "terminal", badge: "news" }
     ]
     readonly property var toolItems: [
         { page: "game_profiles", key: "nav.gameProfiles", icon: "file-text", badge: "none" },
@@ -236,6 +238,8 @@ Item {
                     icon: "gamepad"
                     items: sidebar.gameItems
                     expanded: sidebar.screenshotPreview ? sidebar.previewGameExpanded : Settings.sidebarGameExpanded
+                    badgeCount: expanded ? -1 : sidebar.gameUpdatesCount
+                    showDot: !expanded && sidebar.protonNews
                     containsActivePage: sidebar.activePage === "steam_releases"
                                         || sidebar.activePage === "protons"
                     onToggleRequested: {
@@ -335,6 +339,7 @@ Item {
         property bool expanded: false
         property bool containsActivePage: false
         property int badgeCount: -1
+        property bool showDot: false
 
         spacing: 2
 
@@ -371,6 +376,19 @@ Item {
                     tint: group.containsActivePage ? Theme.accent
                          : (groupHover.hovered ? Theme.text : Theme.textSecondary)
                     Layout.alignment: Qt.AlignVCenter
+
+                    // kropka na rogu ikony: nie zabiera miejsca nazwie i liczbie
+                    Rectangle {
+                        visible: group.showDot
+                        x: parent.width - 4
+                        y: -4
+                        width: 9
+                        height: 9
+                        radius: 5
+                        color: Theme.accent
+                        border.width: 1
+                        border.color: Theme.bg1
+                    }
                 }
 
                 Text {
@@ -447,8 +465,11 @@ Item {
                         icon: modelData.icon
                         indent: 14
                         active: sidebar.activePage === modelData.page
-                        badgeCount: modelData.badge === "count" ? sidebar.updatesCount : -1
-                        showDot: modelData.badge === "dot" && sidebar.downloadsActive > 0
+                        badgeCount: modelData.badge === "count" ? sidebar.updatesCount
+                                  : modelData.badge === "games" ? sidebar.gameUpdatesCount : -1
+                        showDot: (modelData.badge === "dot" && sidebar.downloadsActive > 0)
+                                 || (modelData.badge === "news" && sidebar.protonNews)
+                        pulseDot: modelData.badge !== "news"
                         onNav: (page) => group.navigateRequested(page)
                     }
                 }
@@ -467,6 +488,7 @@ Item {
         property bool active: false
         property int badgeCount: -1
         property bool showDot: false
+        property bool pulseDot: true     // mruga tylko, gdy coś właśnie trwa
         property int indent: 0
 
         implicitHeight: 42
@@ -532,7 +554,7 @@ Item {
                 Layout.alignment: Qt.AlignVCenter
 
                 SequentialAnimation on opacity {
-                    running: navItem.showDot && Theme.animationsEnabled
+                    running: navItem.showDot && navItem.pulseDot && Theme.animationsEnabled
                     loops: Animation.Infinite
                     NumberAnimation { from: 1.0; to: 0.35; duration: 900; easing.type: Easing.InOutQuad }
                     NumberAnimation { from: 0.35; to: 1.0; duration: 900; easing.type: Easing.InOutQuad }

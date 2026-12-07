@@ -71,7 +71,11 @@ QtObject {
                 try { values = JSON.parse(payload.slice(separator + 1)) || {} }
                 catch (e) { values = {} }
             }
-            if (key === "date.absolute") {
+            if (key === "date.absolute" && typeof Settings !== "undefined" && Settings.datePattern) {
+                // format wybrany w Ustawieniach, jak w reszcie programu
+                raw = Qt.formatDate(new Date(Number(values.year), Number(values.month) - 1, Number(values.day)),
+                                    Settings.datePattern)
+            } else if (key === "date.absolute") {
                 raw = root.format("date.absolute", {
                     day: values.day,
                     month: root.t("date.month." + Number(values.month)),

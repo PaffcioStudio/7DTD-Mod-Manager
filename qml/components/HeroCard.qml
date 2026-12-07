@@ -8,8 +8,21 @@ Item {
     id: root
 
     signal playClicked()
+    signal createClicked()
+    // bez żadnej instancji nie ma czego uruchomić ani opisywać
+    property bool noInstance: false
     signal stopClicked()
     signal manageClicked()
+    signal statClicked(string page)
+    // {branch, version, downloaded} aktywnej instancji
+    property var activeGame: ({ branch: "", version: "", downloaded: false })
+    readonly property bool ownVersion: !!activeGame && !!activeGame.branch
+
+    readonly property real contentMargin: tall ? 34 : 24
+    // przy niskim oknie znikają dodatki, żeby przyciski i liczby się mieściły
+    readonly property bool roomForKicker: height >= 340 * Dimensions.scale
+    readonly property bool roomForChips: height >= 290 * Dimensions.scale
+    readonly property bool tall: height >= 470 * Dimensions.scale
 
     // gra działa -> przycisk zamienia się w ZATRZYMAJ GRĘ (czerwony)
     property bool gameRunning: false
@@ -128,7 +141,7 @@ Item {
     // ---- content ---------------------------------------------------------- #
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 34
+        anchors.margins: root.contentMargin
         spacing: 0
 
         opacity: root.entered ? 1 : 0
@@ -141,6 +154,7 @@ Item {
 
         // kicker
         Item {
+            visible: root.roomForKicker
             implicitHeight: kickerBg.height
             Layout.bottomMargin: 14
 
@@ -181,7 +195,7 @@ Item {
         Text {
             text: "7 DAYS TO DIE"
             color: Theme.heroText
-            font.pixelSize: Typography.display
+            font.pixelSize: root.tall ? Typography.display * 1.45 : Typography.display
             font.weight: Font.Black
             font.letterSpacing: Typography.trackingWide
             font.family: Theme.fontFamily
@@ -190,36 +204,23 @@ Item {
 
         // meta chips
         Row {
+            visible: root.roomForChips && !root.noInstance
             spacing: 10
-            Layout.bottomMargin: 22
+            Layout.bottomMargin: root.tall ? 26 : 18
 
-            HeroChip { label: Mods.gameVersion; icon: "tag" }
+            // o aktywnej instancji, nie o starej instalacji ze Steama
             HeroChip {
-                label: Game.isDetected ? I18n.t("hero.gameDetected") : I18n.t("hero.gameNotDetected")
-                icon: "check-circle"
-                tint: Game.isDetected ? Theme.success : Theme.textMuted
+                visible: label !== ""
+                label: root.ownVersion ? I18n.format("hero.version", {version: root.activeGame.version}) : Mods.gameVersion
+                icon: "tag"
             }
-        }
-
-        // stats strip
-        Row {
-            spacing: 26
-            Layout.bottomMargin: 26
-
-            HeroStat { value: Mods.totalMods;    label: I18n.t("hero.mods") }
-            Rectangle { width: 1; height: 30; color: Theme.heroSep; anchors.verticalCenter: parent.verticalCenter }
-            HeroStat { value: Mods.enabledCount; label: I18n.t("hero.enabled") }
-            Rectangle { width: 1; height: 30; color: Theme.heroSep; anchors.verticalCenter: parent.verticalCenter }
-            HeroStat {
-                value: Mods.conflictCount
-                label: I18n.t("hero.conflicts")
-                tint: Mods.conflictCount > 0 ? Theme.warning : Theme.heroText
-            }
-            Rectangle { width: 1; height: 30; color: Theme.heroSep; anchors.verticalCenter: parent.verticalCenter }
-            HeroStat {
-                value: Mods.updateCount
-                label: I18n.t("hero.updates")
-                tint: Mods.updateCount > 0 ? Theme.accent : Theme.heroText
+            HeroChip {
+                readonly property bool ok: root.ownVersion ? root.activeGame.downloaded : Game.isDetected
+                label: root.ownVersion
+                       ? I18n.t(ok ? "hero.versionReady" : "hero.versionMissing")
+                       : ok ? I18n.t("hero.gameDetected") : I18n.t("hero.gameNotDetected")
+                icon: ok ? "check-circle" : "alert-triangle"
+                tint: ok ? Theme.success : root.ownVersion ? Theme.warning : Theme.textMuted
             }
         }
 
@@ -228,13 +229,15 @@ Item {
             spacing: 12
 
             PrimaryButton {
-                text: root.gameRunning ? I18n.t("hero.stopGame") : I18n.t("hero.launchGame")
-                icon: root.gameRunning ? "x-circle" : "play"
+                text: root.gameRunning ? I18n.t("hero.stopGame")
+                      : root.noInstance ? I18n.t("hero.createInstance") : I18n.t("hero.launchGame")
+                icon: root.gameRunning ? "x-circle" : root.noInstance ? "plus" : "play"
                 large: true
                 danger: root.gameRunning
                 disabled: root.launchInProgress
                 busy: root.launchInProgress
-                onClicked: root.gameRunning ? root.stopClicked() : root.playClicked()
+                onClicked: root.gameRunning ? root.stopClicked()
+                           : root.noInstance ? root.createClicked() : root.playClicked()
             }
 
             SecondaryButton {
@@ -242,10 +245,41 @@ Item {
                 icon: "package"
                 large: true
                 onClicked: root.manageClicked()
+
+                // podkład: sam obrys zlewał się z jasną tapetą
+                Rectangle {
+                    z: -1
+                    anchors.fill: parent
+                    radius: 10
+                    color: Theme.rgba(Theme.bg2, Colors.lightMode ? 0.92 : 0.45)
+                }
             }
         }
 
-        Item { Layout.fillHeight: true; Layout.maximumHeight: 6 }
+        Item { Layout.fillHeight: true; Layout.minimumHeight: 12 }
+
+        // liczby: po jednej linii, na dole tapety
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+
+            HeroStat {
+                icon: "package"; value: Mods.totalMods; label: I18n.t("hero.mods"); page: "mods"
+            }
+            HeroStat {
+                icon: "check-circle"; value: Mods.enabledCount; label: I18n.t("hero.enabled")
+                accent: Theme.success; page: "mods"
+            }
+            HeroStat {
+                icon: "shield-alert"; value: Mods.conflictCount; label: I18n.t("hero.conflicts")
+                accent: Theme.warning; highlighted: Mods.conflictCount > 0; page: "conflicts"
+            }
+            HeroStat {
+                icon: "refresh-cw"; value: Mods.updateCount; label: I18n.t("hero.updates")
+                accent: Theme.info; highlighted: Mods.updateCount > 0; page: "updates"
+            }
+        }
+
     }
 
     // ------------------------------------------------------------------ #
@@ -286,27 +320,55 @@ Item {
         }
     }
 
-    component HeroStat: Column {
+    component HeroStat: Item {
         id: stat
         property string value: ""
         property string label: ""
-        property color tint: Theme.heroText
-        spacing: 0
+        property string icon: ""
+        property string page: ""
+        property color accent: Theme.accent
+        property bool highlighted: false
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        implicitHeight: 52 * Dimensions.scale
 
-        Text {
-            text: stat.value
-            color: stat.tint
-            font.pixelSize: 24
-            font.weight: Font.Black
-            font.family: Theme.fontFamily
+        Rectangle {
+            anchors.fill: parent
+            radius: 12
+            color: Theme.rgba(Theme.heroOverlay, statHover.hovered ? 0.82 : 0.62)
+            border.width: 1
+            border.color: stat.highlighted || statHover.hovered
+                          ? Theme.rgba(stat.accent, 0.55) : Theme.heroChipBorder
+            Behavior on color { ColorAnimation { duration: Theme.fast } }
+            Behavior on border.color { ColorAnimation { duration: Theme.fast } }
         }
-        Text {
-            text: stat.label
-            color: Theme.heroTextMuted
-            font.pixelSize: Typography.micro
-            font.letterSpacing: Typography.trackingCaps
-            font.weight: Font.DemiBold
-            font.family: Theme.fontFamily
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 14
+            anchors.rightMargin: 14
+            spacing: 10
+            Icon { name: stat.icon; size: 18; tint: stat.accent }
+            Text {
+                text: stat.value
+                color: stat.highlighted ? stat.accent : Theme.heroText
+                font.pixelSize: 22
+                font.weight: Font.Black
+                font.family: Theme.fontFamily
+            }
+            Text {
+                Layout.fillWidth: true
+                text: stat.label
+                elide: Text.ElideRight
+                color: Theme.heroTextMuted
+                font.pixelSize: Typography.micro
+                font.letterSpacing: Typography.trackingCaps
+                font.weight: Font.DemiBold
+                font.family: Theme.fontFamily
+            }
         }
+
+        HoverHandler { id: statHover; cursorShape: Qt.PointingHandCursor }
+        TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.statClicked(stat.page) }
     }
 }

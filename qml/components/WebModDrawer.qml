@@ -461,6 +461,7 @@ Item {
                             Layout.fillWidth: true
                             text: drawer.details.description || ""
                             textFormat: Text.MarkdownText
+                            lineHeight: 1.3
                             color: Theme.textSecondary
                             font.pixelSize: Typography.small
                             font.family: Theme.fontFamily
