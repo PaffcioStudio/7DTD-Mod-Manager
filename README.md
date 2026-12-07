@@ -7,53 +7,59 @@ A Linux desktop launcher and mod manager for **7 Days to Die**, built with Pytho
 
 ## Screenshots
 
+<p align="center"><a href="docs/screenshots/dashboard-en.png"><img src="docs/screenshots/dashboard-en.png" alt="Dashboard" width="100%"></a></p>
+
 <table>
 <tr>
-<td align="center"><img src="docs/screenshots/dashboard-en.png" alt="Dashboard" width="100%"><br><sub>Dashboard</sub></td>
-<td align="center"><img src="docs/screenshots/mods-en.png" alt="Mod library" width="100%"><br><sub>Mod library</sub></td>
+<td align="center" width="50%"><a href="docs/screenshots/profiles-en.png"><img src="docs/screenshots/profiles-en.png" alt="Instances" width="100%"></a><br><sub>Instances</sub></td>
+<td align="center" width="50%"><a href="docs/screenshots/mods-en.png"><img src="docs/screenshots/mods-en.png" alt="Mod library" width="100%"></a><br><sub>Mod library</sub></td>
 </tr>
 <tr>
-<td align="center"><img src="docs/screenshots/discover-en.png" alt="Discover" width="100%"><br><sub>Discover</sub></td>
-<td align="center"><img src="docs/screenshots/backups-en.png" alt="Backups" width="100%"><br><sub>Backups</sub></td>
-</tr>
-<tr>
-<td align="center"><img src="docs/screenshots/updates-en.png" alt="Updates" width="100%"><br><sub>Updates</sub></td>
-<td align="center"><img src="docs/screenshots/downloads-en.png" alt="Downloads" width="100%"><br><sub>Downloads</sub></td>
-</tr>
-<tr>
-<td align="center"><img src="docs/screenshots/profiles-en.png" alt="Profiles" width="100%"><br><sub>Profiles</sub></td>
-<td align="center"><img src="docs/screenshots/conflicts-en.png" alt="Conflicts" width="100%"><br><sub>Conflicts</sub></td>
-</tr>
-<tr>
-<td align="center"><img src="docs/screenshots/settings-en.png" alt="Settings" width="100%"><br><sub>Settings</sub></td>
-<td align="center"><img src="docs/screenshots/drawer-en.png" alt="Mod details drawer" width="100%"><br><sub>Mod details drawer</sub></td>
-</tr>
-<tr>
-<td align="center"><img src="docs/screenshots/steam-releases-en.png" alt="Steam releases" width="100%"><br><sub>Steam releases</sub></td>
-<td align="center"><img src="docs/screenshots/protons-en.png" alt="Proton versions" width="100%"><br><sub>Proton versions</sub></td>
-</tr>
-<tr>
-<td align="center"><img src="docs/screenshots/game-profiles-en.png" alt="Game profiles" width="100%"><br><sub>Game profiles</sub></td>
-<td></td>
+<td align="center" width="50%"><a href="docs/screenshots/discover-en.png"><img src="docs/screenshots/discover-en.png" alt="Discover" width="100%"></a><br><sub>Discover</sub></td>
+<td align="center" width="50%"><a href="docs/screenshots/backups-en.png"><img src="docs/screenshots/backups-en.png" alt="Backups" width="100%"></a><br><sub>Backups</sub></td>
 </tr>
 </table>
+
+<details>
+<summary><b>More screenshots</b></summary>
+<br>
+
+<table>
+<tr>
+<td align="center" width="50%"><a href="docs/screenshots/game-profiles-en.png"><img src="docs/screenshots/game-profiles-en.png" alt="Default game settings and profiles" width="100%"></a><br><sub>Default game settings and profiles</sub></td>
+<td align="center" width="50%"><a href="docs/screenshots/steam-releases-en.png"><img src="docs/screenshots/steam-releases-en.png" alt="Steam releases" width="100%"></a><br><sub>Steam releases</sub></td>
+</tr>
+<tr>
+<td align="center" width="50%"><a href="docs/screenshots/drawer-en.png"><img src="docs/screenshots/drawer-en.png" alt="Mod details" width="100%"></a><br><sub>Mod details</sub></td>
+<td align="center" width="50%"><a href="docs/screenshots/protons-en.png"><img src="docs/screenshots/protons-en.png" alt="Proton versions" width="100%"></a><br><sub>Proton versions</sub></td>
+</tr>
+<tr>
+<td align="center" width="50%"><a href="docs/screenshots/settings-en.png"><img src="docs/screenshots/settings-en.png" alt="Settings" width="100%"></a><br><sub>Settings</sub></td>
+<td width="50%"></td>
+</tr>
+</table>
+
+</details>
+
+<sub>Screenshots show sample data.</sub>
 
 ## Features
 
 ### Mod library
 
 - Keep mods in a central library with version, author, source, game compatibility and update information.
-- Import local folders, scan your Mods directory, and enable or disable mods for individual instances.
-- Check for updates, install newer versions, open mod folders and remove mods from one place.
+- Import local folders, mark favorites, and enable or disable mods globally or for individual instances.
+- Check for updates, install newer versions, open mod folders and remove mods from one place. The previous version of an updated mod is kept, so you can go back with one click.
 - Detect conflicting files and duplicate mods before launch. Supported standalone POI prefabs are packaged as modlets without changing the game's original prefab files.
 
 ### Isolated instances
 
 - Create separate setups with their own mods, saves and game settings, and assign the required game release to each one.
-- Rename, duplicate, edit and remove instances; keep favorites protected from accidental deletion.
+- Rename, duplicate, edit and remove instances; keep favorites protected from accidental deletion. Removing an instance deletes everything that belongs to it, after a confirmation; library mods stay.
+- Hide the Steam installation if you don't use it, and bring it back in Settings.
 - Select a game executable, Proton version and launch options for each instance.
 - Set default game settings for new instances (graphics, field of view, frame limit, volume and music, mouse, subtitles, temperature unit, voice chat, Discord, EULA) without ever overwriting what you change in the game.
-- Track playtime and last played dates. Filter and sort instances, then browse them as a grid, list or spotlight cards.
+- Track playtime and last played dates. Search, filter and sort instances, then browse them as a grid, list or spotlight cards.
 
 ### Steam releases and local imports
 
@@ -61,7 +67,8 @@ A Linux desktop launcher and mod manager for **7 Days to Die**, built with Pytho
 - Browse 32 historical Alpha 5-8.8 releases with automatically selected Windows depots and manifests. Availability depends on Steam's current depot access.
 - Keep downloaded game versions separate from the normal Steam installation and check the required version before launching a modded instance.
 - Reinstall into a staging folder before replacing an existing copy, or uninstall a managed game release.
-- Get notified when Steam has a newer build of a downloaded branch; updates are started manually.
+- Get notified when Steam has a newer build of a downloaded branch. Updates are started manually, can be queued, and download only what changed.
+- See the real game version of every downloaded copy, including what `public` currently points to.
 - Import an existing game folder as a historical release or under a custom name. Imports use symbolic links and check for duplicates; removing an import preserves the source files.
 
 ### Discover and search
@@ -70,7 +77,7 @@ A Linux desktop launcher and mod manager for **7 Days to Die**, built with Pytho
 - Filter by category, game version, publication date and adult-content visibility.
 - Sort by newest, featured, trending, recently updated, likes, downloads or views, and save your preferred filters.
 - View descriptions, available files and screenshot galleries, with a full-window image preview.
-- Search installed mods and instances from the header, see online matches, or press Enter to open the full website search in Discover.
+- Search everything from the header: instances, backups, mods, game profiles, game and Proton versions, settings and online matches. Press Enter to open the full website search in Discover.
 
 ### Modpacks and overhauls
 
@@ -90,12 +97,14 @@ A Linux desktop launcher and mod manager for **7 Days to Die**, built with Pytho
 
 - Discover installed Steam and custom Proton versions, or download GE-Proton with SHA-512 verification.
 - Choose automatic Proton selection or an explicit version for each instance.
-- Remove manager-installed Proton versions while protecting versions assigned to instances.
+- Remove manager-installed Proton versions while protecting versions assigned to instances, hide the ones you don't need, and see which instances use each one.
+- Get a hint when a new GE-Proton release is out.
 - Preview game, launcher and Proton logs, inspect Unity crash reports, and open their files or folders from an instance card.
 
 ### Backups and profiles
 
-- Back up instance mods, saves and data, then refresh, restore or delete backups from a dedicated page.
+- Back up instance mods, saves, data and game settings (graphics, audio, controls), then search, browse the contents, update one or all, restore or delete backups from a dedicated page.
+- Follow the progress of every backup operation; an interrupted one is cleaned up and explained on the next start.
 - Restore a backup even after its original instance has been removed, with checks for unsafe paths and running games.
 - Manage supported V3+ game profiles, assign them to instances or make them available globally.
 
@@ -104,6 +113,8 @@ A Linux desktop launcher and mod manager for **7 Days to Die**, built with Pytho
 - Switch between English and Polish without restarting the application.
 - Choose Dark, Light, Stalker or Stalker Light themes, with configurable UI scaling, animations and dashboard artwork.
 - Use collapsible sidebar groups that remember their state, with quick access to downloads, settings and account controls.
+- Choose what the app does while you play (hide to tray, minimize or stay open), and how dates and times are shown.
+- The header dot shows whether Steam is installed and running.
 
 ## Requirements
 
@@ -172,7 +183,7 @@ Alpha 6.0-6.4 currently fail with `Depot 251574 not listed for app 251570`. This
 
 Settings, game downloads, mods, backups and logs are stored under `~/.7dtd_modmanager/`. Use an instance's **Logs** button for game and Proton diagnostics.
 
-For help, see **Settings → About → FAQ**. Report bugs through GitHub Issues with the application version, Linux distribution and relevant logs from `~/.7dtd_modmanager/logs/`.
+For help, see **Settings → Help**. Report bugs through GitHub Issues with the application version, Linux distribution and relevant logs from `~/.7dtd_modmanager/logs/`.
 
 ## License and credits
 

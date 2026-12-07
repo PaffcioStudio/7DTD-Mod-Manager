@@ -54,4 +54,12 @@ git-setup.sh
 RELEASE_NOTES.md
 .mygit-ops/
 TODO.md
-!_runme.sh
+# Private release helpers (kept by mygit, not published)
+_runme.sh
+_screenshots.py
+.playwright-mcp/
+.release.lock/
+/tools/split.py
+/scripts/cleanup_manual_alpha5.py
+/tests/test_split_tool.py
+/tests/test_cleanup_manual_alpha5.py
