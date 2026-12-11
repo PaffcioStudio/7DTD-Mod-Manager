@@ -132,118 +132,138 @@ PageShell {
             }
         }
 
-        RowLayout {
+        // Filtry zawijają się do kolejnego wiersza, gdy okno jest wąskie.
+        // RowLayout miał szerokość minimalną ~1100 px i rozpychał całą
+        // kolumnę strony (pasek wyszukiwania i karty wychodziły poza okno).
+        Item {
             Layout.fillWidth: true
-            DropdownButton {
-                options: [
-                    { value: "web", label: I18n.t("discover.provider.web") },
-                    { value: "local", label: I18n.t("discover.provider.local") }
-                ]
-                value: page.provider
-                onPicked: (value) => {
-                    if (page.provider === value) return
-                    page.provider = value
-                    if (value !== "web") {
-                        page.category = ""
-                        page.version = ""
-                        page.createdAfter = ""
-                        page.sortFilter = ""
-                        page.includeAdult = false
+            Layout.preferredHeight: Math.max(filtersFlow.implicitHeight, Dimensions.controlH)
+
+            Flow {
+                id: filtersFlow
+                anchors.left: parent.left
+                anchors.right: resultsCount.left
+                anchors.rightMargin: 12
+                spacing: 8
+                DropdownButton {
+                    options: [
+                        { value: "web", label: I18n.t("discover.provider.web") },
+                        { value: "local", label: I18n.t("discover.provider.local") }
+                    ]
+                    value: page.provider
+                    onPicked: (value) => {
+                        if (page.provider === value) return
+                        page.provider = value
+                        if (value !== "web") {
+                            page.category = ""
+                            page.version = ""
+                            page.createdAfter = ""
+                            page.sortFilter = ""
+                            page.includeAdult = false
+                        }
+                        page.search(1, false)
                     }
-                    page.search(1, false)
                 }
-            }
-            DropdownButton {
-                visible: page.provider === "web"
-                options: page.categoryOptions
-                value: page.category
-                onPicked: (value) => { page.category = value; page.search(1, false) }
-            }
-            DropdownButton {
-                visible: page.provider === "web"
-                options: page.versionOptions
-                value: page.version
-                onPicked: (value) => { page.version = value; page.search(1, false) }
-            }
-            DropdownButton {
-                visible: page.provider === "web"
-                options: [
-                    { value: "", label: I18n.t("discover.time.any") },
-                    { value: "7d", label: I18n.t("discover.time.7d") },
-                    { value: "30d", label: I18n.t("discover.time.30d") },
-                    { value: "365d", label: I18n.t("discover.time.365d") }
-                ]
-                value: page.createdAfter
-                onPicked: (value) => { page.createdAfter = value; page.search(1, false) }
-            }
-            DropdownButton {
-                visible: page.provider === "web"
-                Layout.preferredWidth: 235
-                options: [
-                    { value: "", label: I18n.t("discover.sort.newest") },
-                    { value: "featured", label: I18n.t("discover.sort.featured") },
-                    { value: "trending", label: I18n.t("discover.sort.trending") },
-                    { value: "updated", label: I18n.t("discover.sort.updated") },
-                    { value: "likes", label: I18n.t("discover.sort.likes") },
-                    { value: "downloads", label: I18n.t("discover.sort.downloads") },
-                    { value: "views", label: I18n.t("discover.sort.views") }
-                ]
-                value: page.sortFilter
-                onPicked: (value) => { page.sortFilter = value; page.search(1, false) }
-            }
-            RowLayout {
-                visible: page.provider === "web"
-                spacing: 8
-                Layout.preferredHeight: Dimensions.controlH
+                DropdownButton {
+                    visible: page.provider === "web"
+                    options: page.categoryOptions
+                    value: page.category
+                    onPicked: (value) => { page.category = value; page.search(1, false) }
+                }
+                DropdownButton {
+                    visible: page.provider === "web"
+                    options: page.versionOptions
+                    value: page.version
+                    onPicked: (value) => { page.version = value; page.search(1, false) }
+                }
+                DropdownButton {
+                    visible: page.provider === "web"
+                    options: [
+                        { value: "", label: I18n.t("discover.time.any") },
+                        { value: "7d", label: I18n.t("discover.time.7d") },
+                        { value: "30d", label: I18n.t("discover.time.30d") },
+                        { value: "365d", label: I18n.t("discover.time.365d") }
+                    ]
+                    value: page.createdAfter
+                    onPicked: (value) => { page.createdAfter = value; page.search(1, false) }
+                }
+                DropdownButton {
+                    visible: page.provider === "web"
+                    width: 235
+                    options: [
+                        { value: "", label: I18n.t("discover.sort.newest") },
+                        { value: "featured", label: I18n.t("discover.sort.featured") },
+                        { value: "trending", label: I18n.t("discover.sort.trending") },
+                        { value: "updated", label: I18n.t("discover.sort.updated") },
+                        { value: "likes", label: I18n.t("discover.sort.likes") },
+                        { value: "downloads", label: I18n.t("discover.sort.downloads") },
+                        { value: "views", label: I18n.t("discover.sort.views") }
+                    ]
+                    value: page.sortFilter
+                    onPicked: (value) => { page.sortFilter = value; page.search(1, false) }
+                }
+                RowLayout {
+                    visible: page.provider === "web"
+                    spacing: 8
+                    height: Dimensions.controlH
 
-                Text {
-                    text: I18n.t("discover.adult")
-                    color: page.includeAdult ? Theme.text : Theme.textSecondary
-                    font.pixelSize: Typography.small
-                    font.weight: Font.DemiBold
-                    font.family: Theme.fontFamily
-                }
+                    Text {
+                        text: I18n.t("discover.adult")
+                        color: page.includeAdult ? Theme.text : Theme.textSecondary
+                        font.pixelSize: Typography.small
+                        font.weight: Font.DemiBold
+                        font.family: Theme.fontFamily
+                    }
 
-                ToggleSwitch {
-                    checked: page.includeAdult
-                    onToggled: (checked) => { page.includeAdult = checked; page.search(1, false) }
+                    ToggleSwitch {
+                        checked: page.includeAdult
+                        onToggled: (checked) => { page.includeAdult = checked; page.search(1, false) }
+                    }
+                }
+                RowLayout {
+                    // ma sens dopiero po wybraniu rodzaju
+                    visible: page.provider === "web" && page.category !== ""
+                    spacing: 8
+                    height: Dimensions.controlH
+
+                    Text {
+                        text: I18n.t("discover.onlyCategory")
+                        color: Discover.onlyCategory ? Theme.text : Theme.textSecondary
+                        font.pixelSize: Typography.small
+                        font.weight: Font.DemiBold
+                        font.family: Theme.fontFamily
+                    }
+
+                    ToggleSwitch {
+                        checked: Discover.onlyCategory
+                        onToggled: (checked) => { Discover.onlyCategory = checked; page.search(1, false) }
+                    }
+                }
+                Item {
+                    width: saveDefaultsButton.width
+                    height: Dimensions.controlH
+                    IconButton {
+                        id: saveDefaultsButton
+                        anchors.verticalCenter: parent.verticalCenter
+                        icon: "save"
+                        tooltip: I18n.t("discover.saveDefaults.tooltip")
+                        onClicked: {
+                            Settings.discoverDefaultProvider = page.provider
+                            Settings.discoverDefaultCategory = page.category
+                            Settings.discoverDefaultVersion = page.version
+                            Settings.discoverDefaultCreatedAfter = page.createdAfter
+                            Settings.discoverDefaultSort = page.sortFilter
+                            Settings.discoverDefaultIncludeAdult = page.includeAdult
+                            Bus.toast(I18n.t("discover.saveDefaults.toast"), "success")
+                        }
+                    }
                 }
             }
-            RowLayout {
-                // ma sens dopiero po wybraniu rodzaju
-                visible: page.provider === "web" && page.category !== ""
-                spacing: 8
-                Layout.preferredHeight: Dimensions.controlH
 
-                Text {
-                    text: I18n.t("discover.onlyCategory")
-                    color: Discover.onlyCategory ? Theme.text : Theme.textSecondary
-                    font.pixelSize: Typography.small
-                    font.weight: Font.DemiBold
-                    font.family: Theme.fontFamily
-                }
-
-                ToggleSwitch {
-                    checked: Discover.onlyCategory
-                    onToggled: (checked) => { Discover.onlyCategory = checked; page.search(1, false) }
-                }
-            }
-            IconButton {
-                visible: true
-                icon: "save"
-                tooltip: I18n.t("discover.saveDefaults.tooltip")
-                onClicked: {
-                    Settings.discoverDefaultProvider = page.provider
-                    Settings.discoverDefaultCategory = page.category
-                    Settings.discoverDefaultVersion = page.version
-                    Settings.discoverDefaultCreatedAfter = page.createdAfter
-                    Settings.discoverDefaultSort = page.sortFilter
-                    Settings.discoverDefaultIncludeAdult = page.includeAdult
-                    Bus.toast(I18n.t("discover.saveDefaults.toast"), "success")
-                }
-            }
-            Item { Layout.fillWidth: true }
             Text {
+                id: resultsCount
+                anchors.right: parent.right
+                y: (Dimensions.controlH - height) / 2
                 text: Discover.busy ? I18n.t("discover.searching") : page.resultsLabel(Discover.total)
                 color: Theme.textMuted
                 font.family: Theme.fontFamily
