@@ -302,8 +302,10 @@ def main(argv: list[str] | None = None) -> int:
     # Po podpięciu sygnałów automatycznie wznów pobranie wersji gry, które
     # było aktywne przy zamknięciu poprzedniej sesji. Ręcznie zapauzowane
     # pozycje pozostają w stanie paused i czekają na Wznów.
-    QTimer.singleShot(0, downloads.resumeRestoredGameDownloads)
+    # Tryb zrzutu nigdy nie wznawia pobierań: działająca obok aplikacja
+    # mogłaby pobierać to samo wydanie do tego samego folderu.
     if not args.screenshot:
+        QTimer.singleShot(0, downloads.resumeRestoredGameDownloads)
         QTimer.singleShot(0, game_versions.refreshAvailable)
 
     # first run: try to detect the game quietly

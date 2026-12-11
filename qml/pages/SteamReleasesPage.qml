@@ -844,6 +844,12 @@ PageShell {
                             Layout.minimumWidth: 0
                             Layout.preferredHeight: 86   // jedna wysokość, także bez linii o aktualizacji
                             radius: 13
+                            // W wąskiej karcie (małe okno) przycisk akcji
+                            // pokazuje samą ikonę, żeby ikony po prawej nie
+                            // wychodziły poza kartę, a numer wersji się mieścił.
+                            // 400 px: ikona, 3 przyciski ikon, odstępy i miejsce na
+                            // nazwę z numerem wersji; reszta zależy od długości podpisu
+                            readonly property bool narrow: width < 400 + installedAction.implicitWidth
                             color: Theme.bg2
                             border.width: 1
                             border.color: Theme.border
@@ -879,8 +885,11 @@ PageShell {
                                             font.weight: Font.DemiBold
                                             font.family: Theme.fontFamily
                                             elide: Text.ElideRight
-                                            // nazwa gałęzi ma pierwszeństwo przed numerem
-                                            Layout.minimumWidth: Math.min(implicitWidth, 170)
+                                            // przy braku miejsca skraca się nazwa gałęzi,
+                                            // krótki numer wersji zostaje w całości
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: Math.min(implicitWidth, 60)
+                                            Layout.maximumWidth: implicitWidth
                                         }
                                         // numer z plików gry: nazwa gałęzi go nie zdradza
                                         Text {
@@ -890,8 +899,10 @@ PageShell {
                                             font.pixelSize: Typography.caption
                                             font.family: Theme.fontFamily
                                             elide: Text.ElideRight
-                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: Math.min(implicitWidth, 90)
+                                            Layout.maximumWidth: implicitWidth
                                         }
+                                        Item { Layout.fillWidth: true }
                                     }
                                     Text {
                                         visible: installedCard.modelData.update_available === true
@@ -900,6 +911,9 @@ PageShell {
                                         font.pixelSize: Typography.caption
                                         font.weight: Font.DemiBold
                                         font.family: Theme.fontFamily
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                     }
                                     Text {
                                         text: installedCard.modelData.installed
@@ -916,15 +930,28 @@ PageShell {
                                 }
 
                                 SecondaryButton {
+                                    id: installedAction
                                     readonly property bool running: GameVersions.downloadingBranch === installedCard.modelData.branch && GameVersions.busy
                                     readonly property bool queued: page.isQueued(installedCard.modelData.branch)
-                                    visible: running || queued || installedCard.modelData.update_available === true
-                                    text: I18n.t(running ? "common.confirm.cancel" : queued ? "steamReleases.queued" : "steamReleases.update")
+                                    readonly property bool shown: running || queued || installedCard.modelData.update_available === true
+                                    readonly property string label: I18n.t(running ? "common.confirm.cancel" : queued ? "steamReleases.queued" : "steamReleases.update")
+                                    visible: shown && !installedCard.narrow
+                                    text: label
                                     icon: running ? "x" : queued ? "clock" : "download"
                                     compact: true
                                     onClicked: running ? page.askCancelDownload(installedCard.modelData.branch)
                                              : queued ? GameVersions.removeFromQueue(installedCard.modelData.branch)
                                              : page.askReinstallRelease(installedCard.modelData.branch)
+                                }
+
+                                // ta sama akcja w wąskiej karcie: sama ikona z podpowiedzią
+                                IconButton {
+                                    visible: installedAction.shown && installedCard.narrow
+                                    buttonSize: 30
+                                    iconSize: 14
+                                    icon: installedAction.icon
+                                    tooltip: installedAction.label
+                                    onClicked: installedAction.clicked()
                                 }
 
                                 IconButton {
