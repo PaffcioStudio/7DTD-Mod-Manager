@@ -39,7 +39,7 @@ def test_settings_catalog_keys_exist_in_both_languages():
         "settings.section.general", "settings.section.game", "settings.section.downloads",
         "settings.section.appearance", "settings.section.advanced", "settings.section.about",
         "settings.language.label", "settings.theme.label", "settings.startMinimized.label",
-        "settings.game.detectNow", "settings.game.file.notSet", "settings.game.browse",
+        "settings.game.detectNow", "settings.game.file.notSet", "settings.game.chooseFolder", "settings.game.chooseFile",
         "settings.download.archives.clear", "settings.download.archives.confirmMessage",
         "settings.updates.auto.description", "settings.appearance.scale.description",
         "settings.advanced.reset.message", "settings.about.faq.steamA",

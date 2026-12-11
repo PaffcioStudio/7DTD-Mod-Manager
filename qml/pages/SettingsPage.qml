@@ -440,7 +440,7 @@ PageShell {
                             : Settings.gameExecutable
                         Row {
                             spacing: 8
-                            SecondaryButton { text: I18n.t("settings.game.browse"); icon: "folder"; onClicked: page.openSettingsPicker("exe") }
+                            SecondaryButton { text: I18n.t("settings.game.chooseFile"); icon: "folder"; onClicked: page.openSettingsPicker("exe") }
                             SecondaryButton {
                                 text: I18n.t("settings.game.clear")
                                 icon: "x"
@@ -457,7 +457,7 @@ PageShell {
                             : Settings.gameDirectory
                         Row {
                             spacing: 8
-                            SecondaryButton { text: I18n.t("settings.game.browse"); icon: "folder"; onClicked: page.openSettingsPicker("game") }
+                            SecondaryButton { text: I18n.t("settings.game.chooseFolder"); icon: "folder"; onClicked: page.openSettingsPicker("game") }
                         }
                     }
 
@@ -478,7 +478,7 @@ PageShell {
                             : Settings.modsDirectory) + "\n" + I18n.t("settings.game.mods.explain")
                         Row {
                             spacing: 8
-                            SecondaryButton { text: I18n.t("settings.game.browse"); icon: "folder"; onClicked: page.openSettingsPicker("mods") }
+                            SecondaryButton { text: I18n.t("settings.game.chooseFolder"); icon: "folder"; onClicked: page.openSettingsPicker("mods") }
                             SecondaryButton {
                                 text: I18n.t("settings.game.rescan")
                                 icon: "refresh-cw"
@@ -519,7 +519,7 @@ PageShell {
                     SettingsRow {
                         label: I18n.t("settings.download.directory.label")
                         description: Settings.downloadDirectory
-                        SecondaryButton { text: I18n.t("settings.game.browse"); icon: "folder"; onClicked: page.openSettingsPicker("downloads") }
+                        SecondaryButton { text: I18n.t("settings.game.chooseFolder"); icon: "folder"; onClicked: page.openSettingsPicker("downloads") }
                     }
 
                     SettingsRow {
@@ -1216,12 +1216,17 @@ PageShell {
         Layout.bottomMargin: 22
         Layout.maximumWidth: 10000
 
+        // Tytuł i podpis zawijają się: bez tego długi podpis (np. sekcja
+        // Zewnętrzna instalacja gry) rozpychał kolumnę poza okno i ucinał
+        // przyciski po prawej stronie.
         Text {
             text: section.title
             color: Theme.text
             font.pixelSize: Typography.h2
             font.weight: Font.DemiBold
             font.family: Theme.fontFamily
+            wrapMode: Text.Wrap
+            Layout.fillWidth: true
         }
 
         Text {
@@ -1229,6 +1234,8 @@ PageShell {
             color: Theme.textMuted
             font.pixelSize: Typography.caption + 0.5
             font.family: Theme.fontFamily
+            wrapMode: Text.Wrap
+            Layout.fillWidth: true
             Layout.bottomMargin: 10
         }
 
@@ -1324,6 +1331,8 @@ PageShell {
                 font.pixelSize: Typography.small + 1
                 font.weight: Font.Medium
                 font.family: Theme.fontFamily
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
             }
 
             Text {
@@ -1331,7 +1340,8 @@ PageShell {
                 color: Theme.textMuted
                 font.pixelSize: Typography.caption
                 font.family: Theme.fontFamily
-                wrapMode: Text.WordWrap
+                // Wrap: długie ścieżki bez spacji też się łamią
+                wrapMode: Text.Wrap
                 Layout.fillWidth: true
                 Layout.maximumWidth: 10000
             }
